@@ -81,7 +81,7 @@ disable_budget_warning:
 bbox_tiles, auto_split, auto_split_skip_count, timeout:
     See above.
 osm_ids, within, way_shape, shape, zoom, min_length_m, max_length_m,
-min_area_m2, max_area_m2, centroid, clip_geometry, geometry:
+min_area_m2, max_area_m2, centroid, node_ids, members, clip_geometry, geometry:
     Additional filters and output options, passed through to the API.
 
 Raises
@@ -132,6 +132,8 @@ def _query_filters(
     min_area_m2: float | None = None,
     max_area_m2: float | None = None,
     centroid: bool | None = None,
+    node_ids: bool | None = None,
+    members: bool | None = None,
     clip_geometry: bool | None = None,
     geometry: Any = None,
 ) -> dict[str, Any]:
@@ -167,6 +169,10 @@ def _query_filters(
         params["max_area_m2"] = max_area_m2
     if centroid is not None:
         params["centroid"] = centroid
+    if node_ids is not None:
+        params["node_ids"] = node_ids
+    if members is not None:
+        params["members"] = members
     if clip_geometry is not None:
         params["clip_geometry"] = clip_geometry
     if geometry is not None:
@@ -195,6 +201,8 @@ async def execute_query(
     min_area_m2: float | None = None,
     max_area_m2: float | None = None,
     centroid: bool | None = None,
+    node_ids: bool | None = None,
+    members: bool | None = None,
     clip_geometry: bool | None = None,
     geometry: Any = None,
     accept: str | None = None,
@@ -223,6 +231,8 @@ async def execute_query(
         min_area_m2=min_area_m2,
         max_area_m2=max_area_m2,
         centroid=centroid,
+        node_ids=node_ids,
+        members=members,
         clip_geometry=clip_geometry,
         geometry=geometry,
     )

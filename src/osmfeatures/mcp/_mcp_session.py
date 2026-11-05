@@ -863,6 +863,8 @@ class GeoAgentSession:
             within=within,
             zoom=zoom,
             centroid=True,
+            node_ids=False,  # way node IDs bloat agent context
+            members=False,  # so do relation member lists
             limit=limit,
             auto_split=auto_split,
             auto_split_skip_count=auto_split_skip_count,

@@ -128,6 +128,8 @@ Common filters:
 - `type="node" | "way" | "relation"`
 - `way_shape="polygon" | "line" | "all"` (omit = both shapes; `all` also means both)
 - `clip_geometry=True | False` (omit for the API default; set `False` to keep full geometry outside bbox)
+- `node_ids=False` drops way `properties.node_ids`, the ordered OSM node IDs (on by default; a closed way repeats the first ID). Smaller responses cost fewer credits
+- `members=False` drops relation `properties.members`, the ordered OSM members as `{type, ref, role}` (on by default, like Overpass `out body`)
 - `bbox_tiles=2` (power of 2) to split a bbox that exceeds your tier area cap
 - `auto_split=True` to split and fetch directly (`auto_split_skip_count=False` to count first, then fetch; reads `max_limit` from `GET /v1/account/tier`, cached on the client; jumps to a power-of-2 grid when the match set exceeds that cap; one extra jump if a leftover leaf is still dense; a lower `limit` truncates; jumps when a 400 names a bbox-area cap). Caps at 16 tiles (`OSMFeaturesTooManyTilesError` if covering the bbox needs more, `OSMFeaturesTooDenseError` if a tile still overflows). `OSMFeaturesTimeoutError` is only a real wall-clock miss.
 - `accept="text/csv"` / `"application/flatgeobuf"` / `"application/vnd.apache.parquet"` (returns `BinaryQueryResult`)
