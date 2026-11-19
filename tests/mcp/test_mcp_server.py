@@ -37,6 +37,8 @@ _EXPECTED_TOOLS = frozenset(
         "preview_map",
         "export_geojson",
         "geocode",
+        "geocode_reverse",
+        "geocode_status",
     }
 )
 
@@ -87,6 +89,9 @@ class FakeClient:
         self.query_result: dict | None = None
         self.count_result: dict | None = None
         self.density_result: dict | None = None
+        self.geocode_result: dict | None = None
+        self.geocode_reverse_result: dict | None = None
+        self.geocode_status_result: dict | None = None
 
     def places_search(self, **kwargs):
         self.calls.append(("places_search", kwargs))
@@ -123,6 +128,21 @@ class FakeClient:
     def density(self, **kwargs):
         self.calls.append(("density", kwargs))
         return self.density_result
+
+    def geocode(self, q: str):
+        self.calls.append(("geocode", {"q": q}))
+        return self.geocode_result
+
+    def geocode_reverse(self, lat: float, lon: float, zoom: int | None = None):
+        args: dict = {"lat": lat, "lon": lon}
+        if zoom is not None:
+            args["zoom"] = zoom
+        self.calls.append(("geocode_reverse", args))
+        return self.geocode_reverse_result
+
+    def geocode_status(self):
+        self.calls.append(("geocode_status", {}))
+        return self.geocode_status_result
 
 
 class _FakePreview:
@@ -259,7 +279,13 @@ async def test_build_server_wires_instructions_and_tools():
     assert "count is complete" in (nearest.description or "")
     assert "500000 comparisons" in (nearest.description or "")
     geocode = next(t for t in tools if t.name == "geocode")
-    assert "Nominatim" in (geocode.description or "")
+    assert "Use bbox for places_search" in (geocode.description or "")
+    reverse = next(t for t in tools if t.name == "geocode_reverse")
+    assert "Use bbox for places_search" in (reverse.description or "")
+    status = next(t for t in tools if t.name == "geocode_status")
+    assert "Not a place lookup" in (status.description or "")
+    assert "geocode_reverse" in mcp.instructions
+    assert "geocode_status" in mcp.instructions
     band = next(t for t in tools if t.name == "pairs_within")
     assert "unordered pair" in (band.description or "")
     assert "500000 comparisons" in (band.description or "")
@@ -440,24 +466,53 @@ async def test_call_tool_places_nearby_details_and_filter_open(stack):
 
 
 @pytest.mark.asyncio
-async def test_call_tool_geocode(stack, monkeypatch):
-    _client, mcp = stack
-    monkeypatch.setattr(
-        "osmfeatures.mcp._mcp_session.nominatim_geocode",
-        lambda q: {
-            "status": "ok",
-            "place": {
-                "label": "Södermalm, Stockholm",
-                "lon": 18.0697558,
-                "lat": 59.3123782,
-                "bbox": "18.0260682,59.3032122,18.1071724,59.3213931",
-            },
+async def test_call_tool_geocode(stack):
+    client, mcp = stack
+    client.geocode_result = {
+        "status": "ok",
+        "place": {
+            "label": "Södermalm, Stockholm",
+            "lon": 18.0697558,
+            "lat": 59.3123782,
+            "bbox": "18.0260682,59.3032122,18.1071724,59.3213931",
         },
-    )
+    }
     out = await _call(mcp, "geocode", q="Södermalm, Stockholm")
+    assert client.calls[-1] == ("geocode", {"q": "Södermalm, Stockholm"})
     assert out["status"] == "ok"
     assert out["place"]["bbox"].startswith("18.026")
     assert out["place"]["lat"] == pytest.approx(59.3123782)
+
+
+@pytest.mark.asyncio
+async def test_call_tool_geocode_reverse_and_status(stack):
+    client, mcp = stack
+    client.geocode_reverse_result = {
+        "status": "ok",
+        "place": {
+            "label": "Gamla stan, Stockholm",
+            "lon": 18.071,
+            "lat": 59.325,
+            "bbox": "18.06,59.32,18.08,59.33",
+        },
+    }
+    client.geocode_status_result = {
+        "status": "ok",
+        "message": "OK",
+        "data_updated": "2026-01-01T00:00:00.000+0000",
+    }
+    out = await _call(mcp, "geocode_reverse", lat=59.325, lon=18.071)
+    assert client.calls[-1] == ("geocode_reverse", {"lat": 59.325, "lon": 18.071})
+    assert out["place"]["label"].startswith("Gamla stan")
+    zoomed = await _call(mcp, "geocode_reverse", lat=59.325, lon=18.071, zoom=14)
+    assert client.calls[-1] == (
+        "geocode_reverse",
+        {"lat": 59.325, "lon": 18.071, "zoom": 14},
+    )
+    assert zoomed["status"] == "ok"
+    health = await _call(mcp, "geocode_status")
+    assert client.calls[-1] == ("geocode_status", {})
+    assert health["status"] == "ok"
 
 
 @pytest.mark.asyncio

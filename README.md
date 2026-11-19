@@ -20,6 +20,7 @@ Official Python client for the [MapLark OSM Features API](https://maplark.com) w
   - [Cursor / Claude Desktop](#cursor--claude-desktop)
   - [Typical AI questions](#typical-ai-questions)
 - [Places and routes](#places-and-routes)
+  - [Geocode](#geocode)
   - [Places search](#places-search)
   - [Nearby](#nearby-ranked-from-a-point)
   - [Place details](#place-details)
@@ -241,7 +242,7 @@ Results come back as summaries (ids, names, OSM tags, lon/lat scalars, `distance
 #### Tools
 
 - Places: `places_search`, `places_nearby`, `places_details`
-- Geocode: `geocode` (Nominatim interim)
+- Geocode: `geocode`, `geocode_reverse`, `geocode_status` (`GET /geocode/nominatim/{search,reverse,status}`)
 - Routes: `routes_isochrone`, `routes_path`, `routes_optimized_path`
 - Generic OSM: `query`, `count` (histogram / total), `density` (grid bins; `preview_map` the id)
 - Local (no HTTP): `nearest_within`, `pairs_within`, `filter_open`, `point_in_polygon`, `points_in_polygon`
@@ -320,6 +321,30 @@ The same operations exist on `OSMFeaturesClient` when you are not going through 
 These are the same operations as the MCP tools; call them on `OSMFeaturesClient` when you are not going through an LLM.
 
 Runnable Python chains live in `tests/example_apps/test_geo_agent.py`. Full HTTP reference: [https://maplark.com/developer](https://maplark.com/developer).
+
+### Geocode
+
+Nominatim search, reverse, and status. Nominatim's `boundingbox` (`[south, north, west, east]`) is remapped to MapLark `west,south,east,north` for `places_search` and `query`. MCP tools return the same objects.
+
+`geocode()` is the top search hit (`GET /geocode/nominatim/search` with `format=json` and `limit=1`):
+
+```python
+found = client.geocode("Södermalm, Stockholm")
+bbox = found["place"]["bbox"]
+# {"status": "ok", "place": {label, lon, lat, bbox, osm_type, osm_id}}
+# or {"status": "no_results", "reason": ..., "place": None}
+```
+
+`geocode_reverse(lat, lon)` is the place at a point (`GET /geocode/nominatim/reverse` with `format=json`). Optional `zoom` is Nominatim detail 0..18 (API default 18). Same `{status, place}` shape; no hit is `no_results`.
+
+```python
+at = client.geocode_reverse(59.325, 18.071)
+print(at["place"]["label"], at["place"]["bbox"])
+```
+
+`geocode_status()` is geocoder health (`GET /geocode/nominatim/status?format=json`): `{"status": "ok", "message": "OK", "data_updated": ...}`. HTTP 503 raises `OSMFeaturesAPIError`.
+
+Async: `geocode_async`, `geocode_reverse_async`, `geocode_status_async`.
 
 ### Places search
 

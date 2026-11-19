@@ -6,6 +6,14 @@ from typing import Any
 
 import requests
 
+from ._geocode import (
+    NOMINATIM_REVERSE_PATH,
+    NOMINATIM_SEARCH_PATH,
+    NOMINATIM_STATUS_PATH,
+    geocode_result,
+    geocode_reverse_result,
+    geocode_status_result,
+)
 from ._geo_agent import (
     PLACES_NEARBY_PATH,
     PLACES_SEARCH_PATH,
@@ -744,6 +752,71 @@ class OSMFeaturesClient:
                 travel_mode=travel_mode,
             ),
         )
+
+    def geocode(self, q: str) -> dict[str, Any]:
+        """Top hit for a place name (``GET /geocode/nominatim/search``).
+
+        Parameters
+        ----------
+        q:
+            Free-text place name or address.
+
+        Returns
+        -------
+        dict
+            ``{"status": "ok", "place": {label, lon, lat, bbox, osm_type, osm_id}}``
+            or ``{"status": "no_results", "reason": ..., "place": None}``.
+            ``bbox`` is ``west,south,east,north`` for ``places_search`` and ``query``.
+        """
+        text = (q or "").strip()
+        if not text:
+            return {"status": "no_results", "reason": "Empty query.", "place": None}
+        payload: Any = self._get_json(
+            NOMINATIM_SEARCH_PATH,
+            {"q": text, "format": "json", "limit": 1},
+        )
+        return geocode_result(payload, query=text)
+
+    def geocode_reverse(
+        self,
+        lat: float,
+        lon: float,
+        *,
+        zoom: int | None = None,
+    ) -> dict[str, Any]:
+        """Place at a point (``GET /geocode/nominatim/reverse``).
+
+        Parameters
+        ----------
+        lat, lon:
+            Point to reverse-geocode.
+        zoom:
+            Nominatim detail 0..18 (omit for the API default, 18).
+
+        Returns
+        -------
+        dict
+            Same ``{status, place}`` shape as :meth:`geocode`, or
+            ``{"status": "no_results", "reason": ..., "place": None}``.
+        """
+        params: dict[str, Any] = {"lat": lat, "lon": lon, "format": "json"}
+        if zoom is not None:
+            params["zoom"] = zoom
+        payload: Any = self._get_json(NOMINATIM_REVERSE_PATH, params)
+        return geocode_reverse_result(payload, query=f"{lat},{lon}")
+
+    def geocode_status(self) -> dict[str, Any]:
+        """Geocoder health (``GET /geocode/nominatim/status?format=json``).
+
+        Returns
+        -------
+        dict
+            ``{"status": "ok", "message": "OK", "data_updated": ...}`` when
+            the geocoder is up. HTTP 503 raises
+            :class:`~osmfeatures.OSMFeaturesAPIError`.
+        """
+        payload: Any = self._get_json(NOMINATIM_STATUS_PATH, {"format": "json"})
+        return geocode_status_result(payload)
 
     def close(self) -> None:
         """Close the underlying HTTP session."""

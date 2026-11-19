@@ -42,7 +42,7 @@ python3 -m pytest tests/test_client.py::test_query_returns_feature_collection -v
 | `mcp/test_mcp_server.py` | `build_server()` tool names, `instructions`, FastMCP `call_tool` wiring |
 | `mcp/test_mcp_http.py` | Streamable HTTP Bearer 401, initialize + tools/list, per-session `fc_N` isolation |
 | `mcp/test_preview.py` | Local MapLibre preview HTTP (OpenFreeMap, no geometry in planner payload) |
-| `mcp/test_geocode.py` | Nominatim geocode tool (bbox remap, empty query, session does not store a collection) |
+| `mcp/test_geocode.py` | MapLark geocode (`/geocode/nominatim/search`, `/reverse`, `/status`: bbox remap, empty query, session does not store a collection) |
 | `test_retry.py` | Retry + backoff: 429->200, exhausted retries, monthly limit, `Retry-After` header |
 | `test_pagination.py` | `query` / `query_all` on `/v3/osm_features`, `bbox_tiles`, `auto_split` |
 | `test_geo_agent_client.py` | Places/routes SDK methods, `places_search` `bbox_tiles` / `auto_split` |

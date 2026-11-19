@@ -195,8 +195,22 @@ def build_server(
 
     @mcp.tool()
     async def geocode(q: str) -> dict[str, Any]:
-        """Place name to lon/lat and bbox (Nominatim until MapLark geocode ships). Use bbox for places_search."""
+        """Place name to lon/lat and bbox. Use bbox for places_search."""
         return await get_session().geocode(q)
+
+    @mcp.tool()
+    async def geocode_reverse(
+        lat: float,
+        lon: float,
+        zoom: int | None = None,
+    ) -> dict[str, Any]:
+        """Point to lon/lat and bbox. Use bbox for places_search. zoom is Nominatim detail 0..18."""
+        return await get_session().geocode_reverse(lat, lon, zoom=zoom)
+
+    @mcp.tool()
+    async def geocode_status() -> dict[str, Any]:
+        """Nominatim geocoder health. Not a place lookup."""
+        return await get_session().geocode_status()
 
     @mcp.tool()
     async def routes_isochrone(

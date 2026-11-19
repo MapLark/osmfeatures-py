@@ -6,6 +6,14 @@ from typing import Any
 
 import httpx
 
+from ._geocode import (
+    NOMINATIM_REVERSE_PATH,
+    NOMINATIM_SEARCH_PATH,
+    NOMINATIM_STATUS_PATH,
+    geocode_result,
+    geocode_reverse_result,
+    geocode_status_result,
+)
 from ._geo_agent import (
     PLACES_NEARBY_PATH,
     PLACES_SEARCH_PATH,
@@ -703,6 +711,45 @@ class AsyncOSMFeaturesClient:
                 travel_mode=travel_mode,
             ),
         )
+
+    async def geocode_async(self, q: str) -> dict[str, Any]:
+        """Top hit for a place name (``GET /geocode/nominatim/search``).
+
+        Same payload as :meth:`OSMFeaturesClient.geocode`.
+        """
+        text = (q or "").strip()
+        if not text:
+            return {"status": "no_results", "reason": "Empty query.", "place": None}
+        payload: Any = await self._get_json(
+            NOMINATIM_SEARCH_PATH,
+            {"q": text, "format": "json", "limit": 1},
+        )
+        return geocode_result(payload, query=text)
+
+    async def geocode_reverse_async(
+        self,
+        lat: float,
+        lon: float,
+        *,
+        zoom: int | None = None,
+    ) -> dict[str, Any]:
+        """Place at a point (``GET /geocode/nominatim/reverse``).
+
+        Same payload as :meth:`OSMFeaturesClient.geocode_reverse`.
+        """
+        params: dict[str, Any] = {"lat": lat, "lon": lon, "format": "json"}
+        if zoom is not None:
+            params["zoom"] = zoom
+        payload: Any = await self._get_json(NOMINATIM_REVERSE_PATH, params)
+        return geocode_reverse_result(payload, query=f"{lat},{lon}")
+
+    async def geocode_status_async(self) -> dict[str, Any]:
+        """Geocoder health (``GET /geocode/nominatim/status?format=json``).
+
+        Same payload as :meth:`OSMFeaturesClient.geocode_status`.
+        """
+        payload: Any = await self._get_json(NOMINATIM_STATUS_PATH, {"format": "json"})
+        return geocode_status_result(payload)
 
     async def close(self) -> None:
         """Close the underlying HTTP client."""

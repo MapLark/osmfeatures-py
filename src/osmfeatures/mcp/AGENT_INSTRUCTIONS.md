@@ -12,6 +12,8 @@ first and use the returned bbox (or lat/lng + radius when bbox is null). If they
 said "me", "here", "near me", or similar and you have no viewport bbox or
 location+radius, stop and ask for a specific place. Do not geocode "me". Do not
 invent a lon/lat. query location is numeric "lat,lng", not a place name.
+A known point to a place name is geocode_reverse, not geocode. Do not call
+geocode_status unless asked whether the geocoder is up.
 
 Tag filters: list items AND together (sent as one tags value joined by commas). Inside one item,
 | is OR and a leading ! excludes. Key only (bare key) matches any value.
@@ -87,7 +89,7 @@ Do not invent places_near_to or places_open_after.
 
 Choose a tool:
 - Named POI (cafe, bar, shop) in a named place: geocode, then places_search.
-  Point ranking: places_nearby.
+  Point ranking: places_nearby. A lon/lat to a place: geocode_reverse.
 - Open at / after a clock: places_search with as_of and no open_now, then
   filter_open.
 - How many or a breakdown (cuisine): count. Neighborhood name lists stay

@@ -2,12 +2,12 @@
 App idea: deterministic geo-agent tool chains (no LLM planner).
 
 Scenario 1 — "find a bar crawl in Södermalm in Stockholm"
-  1. hardcoded Södermalm origin (geocode skipped until Photon is wired)
+  1. hardcoded Södermalm origin
   2. client.places_search      — bars/pubs (optional openNow+asOf for evening)
   3. client.routes_optimized_path — walkable loop through 10 stops
 
 Scenario 2 — "bike through parks in Stockholm with a cafe open at 3pm"
-  1. hardcoded Djurgården origin (geocode skipped until Photon is wired)
+  1. hardcoded Djurgården origin
   2. client.places_nearby      — cafes/restaurants/bars openNow at 15:00, nearest first
   3. client.routes_optimized_path — bicycle loop through the stops
   4. client.query              — park polygons; assert route crosses one
@@ -58,14 +58,13 @@ from osmfeatures.chunking import (
     tile_count_for_corridor,
 )
 
-# Hardcoded Stockholm anchors. Restore client.geocode via _resolve_place when Photon
-# is actually served (public photon.komoot.io 403s / times out from this host).
+# Hardcoded Stockholm anchors so these chains do not depend on geocode.
 _SODERMALM_BBOX = "18.055,59.308,18.095,59.325"
 _SODERMALM_CENTER = {"lon": 18.075, "lat": 59.316}
 _WALK_RADIUS_M = 1200
 _TARGET_BARS = 10
 
-# Hardcoded Djurgården (same reason as Södermalm).
+# Hardcoded Djurgården.
 _DJURGARDEN_BBOX = "18.085,59.318,18.125,59.335"
 _DJURGARDEN_CENTER = {"lon": 18.105, "lat": 59.3265}
 _BIKE_RADIUS_M = 1500

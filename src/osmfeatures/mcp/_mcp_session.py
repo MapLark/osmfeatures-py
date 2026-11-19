@@ -9,7 +9,6 @@ omit coordinate arrays.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import inspect
 import json
@@ -22,7 +21,6 @@ from .._geo_agent import normalize_travel_mode
 from ..geometry import point_in_geometry
 from ..models import DensityFeatureCollection, OSMFeatureCollection
 from ..nearest import MAX_COMPARISONS, nearest_within, pairs_within
-from ._geocode import nominatim_geocode
 from ._preview import is_density_grid, normalize_save_as, validate_collection_id
 
 # Planner summaries list at most this many items; ``count`` is still the full total.
@@ -756,8 +754,26 @@ class GeoAgentSession:
         return out
 
     async def geocode(self, q: str) -> dict[str, Any]:
-        """Place name to lon/lat + bbox. Nominatim until MapLark geocode ships."""
-        return await asyncio.to_thread(nominatim_geocode, q)
+        """Place name to lon/lat and bbox (``GET /geocode/nominatim/search``)."""
+        return await invoke_client(self._client, "geocode", q)
+
+    async def geocode_reverse(
+        self,
+        lat: float,
+        lon: float,
+        zoom: int | None = None,
+    ) -> dict[str, Any]:
+        """Point to lon/lat and bbox (``GET /geocode/nominatim/reverse``)."""
+        kwargs: dict[str, Any] = {}
+        if zoom is not None:
+            kwargs["zoom"] = zoom
+        return await invoke_client(
+            self._client, "geocode_reverse", lat, lon, **kwargs
+        )
+
+    async def geocode_status(self) -> dict[str, Any]:
+        """Geocoder health (``GET /geocode/nominatim/status``)."""
+        return await invoke_client(self._client, "geocode_status")
 
     async def routes_isochrone(
         self,
