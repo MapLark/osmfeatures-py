@@ -208,6 +208,11 @@ def build_server(
         return await get_session().geocode_reverse(lat, lon, zoom=zoom)
 
     @mcp.tool()
+    async def usage() -> dict[str, Any]:
+        """Plan, credits used and left this cycle, when they reset (period_end), geocode allowance. plans gives price (prices by currency), credits per month, overage rate and limits for your plan and each higher one, each with an upgrade_url; you cannot buy a plan, so give the user the link when credits are low or a call was throttled. Per-call cost is X-Usage-Units-Charged in a result's response_headers."""
+        return await get_session().usage()
+
+    @mcp.tool()
     async def geocode_status() -> dict[str, Any]:
         """Nominatim geocoder health. Not a place lookup."""
         return await get_session().geocode_status()

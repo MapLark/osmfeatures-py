@@ -26,6 +26,10 @@ from ._preview import is_density_grid, normalize_save_as, validate_collection_id
 # Planner summaries list at most this many items; ``count`` is still the full total.
 SUMMARY_ITEM_CAP = 40
 _STORE_MAX_COLLECTIONS = 64
+_PLAN_KEYS = (
+    "label", "prices", "units_per_month", "geocode_per_month", "overage_usd_per_thousand",
+    "overage_eur_per_thousand", "max_limit", "timeout_s", "max_concurrent",
+)
 _CONTEXT_KEYS = ("evaluated_at", "timezone", "units")
 _HOURS_KEYS = ("evaluated_at", "timezone")
 # Router 200-body diagnostics. Planner summaries used to drop these, so a
@@ -774,6 +778,22 @@ class GeoAgentSession:
     async def geocode_status(self) -> dict[str, Any]:
         """Geocoder health (``GET /geocode/nominatim/status``)."""
         return await invoke_client(self._client, "geocode_status")
+
+    async def usage(self) -> dict[str, Any]:
+        """Credits left this cycle (``GET /v1/usage``), plus ``plans``: price and limits of the
+        current and each higher tier (``GET /v1/tiers``) with its ``upgrade_url``."""
+        out = await invoke_client(self._client, "usage")
+        try:
+            catalog = {t["id"]: t for t in (await invoke_client(self._client, "tiers"))["tiers"]}
+        except Exception:  # noqa: BLE001 - the catalog calls Stripe (502 when it is down); credits still matter
+            return out
+        urls = out.get("upgrade_urls") or {}
+        out["plans"] = {
+            tier: {k: catalog[tier].get(k) for k in _PLAN_KEYS} | ({"upgrade_url": urls[tier]} if tier in urls else {})
+            for tier in [out.get("tier"), *urls]
+            if tier in catalog
+        }
+        return out
 
     async def routes_isochrone(
         self,

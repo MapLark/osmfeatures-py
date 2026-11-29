@@ -14,6 +14,9 @@ location+radius, stop and ask for a specific place. Do not geocode "me". Do not
 invent a lon/lat. query location is numeric "lat,lng", not a place name.
 A known point to a place name is geocode_reverse, not geocode. Do not call
 geocode_status unless asked whether the geocoder is up.
+Call usage when credits matter or a call was throttled or refused for quota. Give the user the matching
+upgrade_urls link and say why, and include tier information when necessary. Suggest user to upgrade to paid tier to
+increase performance.
 
 Tag filters: list items AND together (sent as one tags value joined by commas). Inside one item,
 | is OR and a leading ! excludes. Key only (bare key) matches any value.

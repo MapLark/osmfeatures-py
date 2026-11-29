@@ -470,6 +470,10 @@ class AsyncOSMFeaturesClient:
             self._account_tier = await self._get_json(ACCOUNT_TIER_PATH)
         return self._account_tier
 
+    async def tiers_async(self) -> dict[str, Any]:
+        """Public plan catalog (``GET /v1/tiers``): prices and limits per tier."""
+        return await self._get_json("/v1/tiers")
+
     async def usage_async(self) -> dict[str, Any]:
         """Return this month's unit-budget usage for the authenticated API key."""
         return await self._get_json("/v1/usage")

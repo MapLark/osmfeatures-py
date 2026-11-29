@@ -39,6 +39,7 @@ _EXPECTED_TOOLS = frozenset(
         "geocode",
         "geocode_reverse",
         "geocode_status",
+        "usage",
     }
 )
 
@@ -143,6 +144,17 @@ class FakeClient:
     def geocode_status(self):
         self.calls.append(("geocode_status", {}))
         return self.geocode_status_result
+
+    def tiers(self):
+        self.calls.append(("tiers", {}))
+        return {"tiers": [
+            {"id": "free", "label": "Free", "prices": {"usd": 0}, "units_per_month": 16000},
+            {"id": "pro", "label": "Pro", "prices": {"usd": 49, "eur": 45}, "units_per_month": 850000},
+        ]}
+
+    def usage(self):
+        self.calls.append(("usage", {}))
+        return {"tier": "free", "remaining_this_month": 5, "upgrade_urls": {"pro": "https://x/p"}}
 
 
 class _FakePreview:
@@ -513,6 +525,12 @@ async def test_call_tool_geocode_reverse_and_status(stack):
     health = await _call(mcp, "geocode_status")
     assert client.calls[-1] == ("geocode_status", {})
     assert health["status"] == "ok"
+    left = await _call(mcp, "usage")
+    assert [c[0] for c in client.calls[-2:]] == ["usage", "tiers"]
+    assert left["upgrade_urls"]["pro"] == "https://x/p"
+    assert left["plans"]["pro"]["prices"] == {"usd": 49, "eur": 45}
+    assert left["plans"]["pro"]["upgrade_url"] == "https://x/p"
+    assert "upgrade_url" not in left["plans"]["free"]
 
 
 @pytest.mark.asyncio

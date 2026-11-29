@@ -261,6 +261,10 @@ class OSMFeaturesClient:
             self._account_tier = self._get_json(ACCOUNT_TIER_PATH)
         return self._account_tier
 
+    def tiers(self) -> dict[str, Any]:
+        """Public plan catalog (``GET /v1/tiers``): prices and limits per tier."""
+        return self._get_json("/v1/tiers")
+
     def usage(self) -> dict[str, Any]:
         """Return this month's unit-budget usage for the authenticated API key.
 
@@ -271,6 +275,8 @@ class OSMFeaturesClient:
         - ``units_per_month`` - monthly budget (``None`` for unlimited tiers).
         - ``usage_this_month`` - units consumed so far this month.
         - ``remaining_this_month`` - units remaining (``None`` for unlimited).
+        - ``period_start`` / ``period_end`` - the usage cycle; counters reset at ``period_end``.
+        - ``upgrade_urls`` - each higher paid tier to a dashboard link where the account owner pays.
         """
 
         def _do() -> requests.Response:
