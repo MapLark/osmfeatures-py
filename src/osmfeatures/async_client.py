@@ -289,7 +289,7 @@ class AsyncOSMFeaturesClient:
         min_length_m, max_length_m, min_area_m2, max_area_m2:
             Geometry size filters.
         disable_budget_warning:
-            Suppress the unit-budget warning for large requests.
+            Suppress the credit-budget warning for large requests.
 
         Returns
         -------
@@ -475,7 +475,7 @@ class AsyncOSMFeaturesClient:
         return await self._get_json("/v1/tiers")
 
     async def usage_async(self) -> dict[str, Any]:
-        """Return this month's unit-budget usage for the authenticated API key."""
+        """Return this month's credit usage for the authenticated API key."""
         return await self._get_json("/v1/usage")
 
     async def places_search_async(

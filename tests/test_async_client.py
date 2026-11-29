@@ -133,7 +133,7 @@ async def test_async_query_forwards_response_headers():
             (
                 200,
                 make_feature_collection(features),
-                {"X-Usage-Units-Charged": "9", "X-Returned": "1", "X-Has-More": "false"},
+                {"X-Usage-Credits-Charged": "9", "X-Returned": "1", "X-Has-More": "false"},
             )
         ]
     )
@@ -144,7 +144,7 @@ async def test_async_query_forwards_response_headers():
 
     # httpx lowercases response header names.
     headers = {k.lower(): v for k, v in result["response_headers"].items()}
-    assert headers["x-usage-units-charged"] == "9"
+    assert headers["x-usage-credits-charged"] == "9"
 
 
 async def test_async_query_sends_auth_header():
@@ -602,7 +602,7 @@ async def test_async_places_post_429_second_is_retried():
 
 
 async def test_async_usage():
-    transport = _MockTransport([(200, {"tier": "standard", "usage_this_month": 1})])
+    transport = _MockTransport([(200, {"tier": "standard", "credits_this_month": 1})])
     client = _make_client(transport)
     async with client:
         out = await client.usage_async()

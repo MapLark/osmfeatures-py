@@ -219,15 +219,15 @@ class OSMFeaturesRateLimitError(OSMFeaturesError):
         message: str,
         error_code: str = "",
         tier: str = "",
-        units: int | None = None,
-        max_units_per_request: int | None = None,
+        credits: int | None = None,
+        max_credits_per_request: int | None = None,
         retry_after: float | None = None,
     ) -> None:
         super().__init__(message)
         self.error_code = error_code
         self.tier = tier
-        self.units = units
-        self.max_units_per_request = max_units_per_request
+        self.credits = credits
+        self.max_credits_per_request = max_credits_per_request
         self.retry_after = retry_after
 
 

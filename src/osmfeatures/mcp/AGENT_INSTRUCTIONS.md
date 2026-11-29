@@ -14,8 +14,12 @@ location+radius, stop and ask for a specific place. Do not geocode "me". Do not
 invent a lon/lat. query location is numeric "lat,lng", not a place name.
 A known point to a place name is geocode_reverse, not geocode. Do not call
 geocode_status unless asked whether the geocoder is up.
-Call usage when credits matter or a call was throttled or refused for quota. Give the user the matching
-upgrade_urls link and say why, and include tier information when necessary. Suggest user to upgrade to paid tier to
+Call usage when credits matter or a call was throttled or refused for quota. When the user asks about
+plans, or credits or limits are the problem, call tiers too: tell the user their current plan and what
+the higher ones give (price, credits, search window), say which one fits their usage and why, and give
+the upgrade_url link. In a plan table show est_requests_per_month beside credits (credits are hard to judge; say
+whether it uses the user's own average or a typical one, avg_basis) and concurrent queries
+(max_concurrent) rather than requests per second; quote req_per_second only when asked or after a rate-limit error. Suggest a paid tier to
 increase performance.
 
 Tag filters: list items AND together (sent as one tags value joined by commas). Inside one item,

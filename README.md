@@ -171,7 +171,7 @@ client.count(
 
 `client.density` calls `GET /v2/osm_features/density`. Occupied grid bins come back as a GeoJSON FeatureCollection of points with `properties.count`, plus `total` and `truncated`. These are not OSM features (no `osm_id` or tags). Omit `cell_deg` for 0.1. `type` omitted is nodes. A positive `tags` filter is required (`tags=["place"]` or `tags=["a|b"]`). `limit` is the max occupied cells (the key's `max_limit` when omitted).
 
-A Europe box (`-26,33,52,72`, about 3042 deg²) fits the density area cap (4000 deg²) and the 80° span. It is above `max_units_per_request` on every non-enterprise tier, so pass `disable_budget_warning=True` to run it. The same box still 400s on count (area cap 400 deg²). A unit-cap 400 on count can use that flag the same way. A bbox-area 400 cannot.
+A Europe box (`-26,33,52,72`, about 3042 deg²) fits the density area cap (4000 deg²) and the 80° span. It is above `max_credits_per_request` on every non-enterprise tier, so pass `disable_budget_warning=True` to run it. The same box still 400s on count (area cap 400 deg²). A unit-cap 400 on count can use that flag the same way. A bbox-area 400 cannot.
 
 ```python
 client.density(
@@ -243,7 +243,7 @@ Results come back as summaries (ids, names, OSM tags, lon/lat scalars, `distance
 
 - Places: `places_search`, `places_nearby`, `places_details`
 - Geocode: `geocode`, `geocode_reverse`, `geocode_status` (`GET /geocode/nominatim/{search,reverse,status}`)
-- Account: `usage` (`GET /v1/usage`: credits left, reset time, `upgrade_urls` for the user to pay; agents cannot buy a plan)
+- Account: `usage` (`GET /v1/usage`: credits used, reset time, `upgrade_url` for the user to pay; agents cannot buy a plan) and `tiers` (`GET /v1/tiers`: self-serve plans with price, credits, requests per second and the tagged search window, plus the current tier)
 - Routes: `routes_isochrone`, `routes_path`, `routes_optimized_path`
 - Generic OSM: `query`, `count` (histogram / total), `density` (grid bins; `preview_map` the id)
 - Local (no HTTP): `nearest_within`, `pairs_within`, `filter_open`, `point_in_polygon`, `points_in_polygon`
@@ -372,7 +372,7 @@ print(len(cafes["features"]), "open cafes")
 print(cafes["metadata"]["evaluated_at"])
 ```
 
-Response is a GeoJSON FeatureCollection plus `metadata.evaluated_at` (UTC instant used for hours) and `metadata.units` (credits charged). After `bbox_tiles` / `auto_split`, `units` is the sum of the search tiles.
+Response is a GeoJSON FeatureCollection plus `metadata.evaluated_at` (UTC instant used for hours) and `metadata.credits` (credits charged). After `bbox_tiles` / `auto_split`, `credits` is the sum of the search tiles.
 
 ### Nearby (ranked from a point)
 
@@ -390,7 +390,7 @@ for item in nearby["items"]:
     print(item["distance_m"], item["feature"]["id"])
 ```
 
-Response: `{status, items: [{feature, distance_m}], units, evaluated_at}`.
+Response: `{status, items: [{feature, distance_m}], credits, evaluated_at}`.
 
 ### Place details
 
@@ -403,7 +403,7 @@ print(details["feature"]["properties"]["tags"])
 print(details["timezone"], details["evaluated_at"])
 ```
 
-Response: `{status, feature, units, evaluated_at, timezone}`. Hours are annotated at request time in the place's IANA zone (from its coordinates).
+Response: `{status, feature, credits, evaluated_at, timezone}`. Hours are annotated at request time in the place's IANA zone (from its coordinates).
 
 ### Opening hours
 

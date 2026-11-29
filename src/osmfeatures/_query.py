@@ -77,7 +77,7 @@ accept:
     FlatGeobuf, GeoParquet) return a :class:`BinaryQueryResult` and are
     not tiled.
 disable_budget_warning:
-    Skip the unit-budget warning for large requests.
+    Skip the credit-budget warning for large requests.
 bbox_tiles, auto_split, auto_split_skip_count, timeout:
     See above.
 osm_ids, within, way_shape, shape, zoom, min_length_m, max_length_m,

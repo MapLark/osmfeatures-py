@@ -69,22 +69,22 @@ def test_merge_response_headers_sums_usage_units():
     assert merge_response_headers([]) is None
     merged = merge_response_headers(
         [
-            {"X-Returned": "1", "X-Usage-Units-Charged": "3"},
-            {"X-Returned": "2", "X-Usage-Units-Charged": "5"},
+            {"X-Returned": "1", "X-Usage-Credits-Charged": "3"},
+            {"X-Returned": "2", "X-Usage-Credits-Charged": "5"},
         ]
     )
     assert merged is not None
-    assert merged["X-Usage-Units-Charged"] == "8"
+    assert merged["X-Usage-Credits-Charged"] == "8"
     assert merged["X-Returned"] == "1"
     mixed = merge_response_headers(
         [
-            {"x-usage-units-charged": "2"},
-            {"X-Usage-Units-Charged": "4"},
+            {"x-usage-credits-charged": "2"},
+            {"X-Usage-Credits-Charged": "4"},
         ]
     )
     assert mixed is not None
-    assert mixed["X-Usage-Units-Charged"] == "6"
-    assert "x-usage-units-charged" not in mixed
+    assert mixed["X-Usage-Credits-Charged"] == "6"
+    assert "x-usage-credits-charged" not in mixed
 
 
 def test_build_params_joins_tags_into_one_value():

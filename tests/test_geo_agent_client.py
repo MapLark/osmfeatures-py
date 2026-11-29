@@ -158,7 +158,7 @@ def test_usage(client: OSMFeaturesClient):
     rsps.add(
         rsps.GET,
         f"{BASE_URL}/v1/usage",
-        json={"tier": "standard", "usage_this_month": 1},
+        json={"tier": "standard", "credits_this_month": 1},
     )
     out = client.usage()
     assert out["tier"] == "standard"
@@ -282,7 +282,7 @@ def test_places_search_bbox_tiles_splits_upfront(client: OSMFeaturesClient):
             "features": [
                 {"type": "Feature", "id": "node/1", "geometry": None, "properties": {}}
             ],
-            "metadata": {"units": 2, "evaluated_at": "2026-08-10T16:00:00Z"},
+            "metadata": {"credits": 2, "evaluated_at": "2026-08-10T16:00:00Z"},
         },
     )
     rsps.add(
@@ -293,13 +293,13 @@ def test_places_search_bbox_tiles_splits_upfront(client: OSMFeaturesClient):
             "features": [
                 {"type": "Feature", "id": "node/2", "geometry": None, "properties": {}}
             ],
-            "metadata": {"units": 7, "evaluated_at": "2026-08-10T16:00:01Z"},
+            "metadata": {"credits": 7, "evaluated_at": "2026-08-10T16:00:01Z"},
         },
     )
     out = client.places_search(bbox=bbox, tags=["amenity=cafe"], bbox_tiles=2)
     assert [f["id"] for f in out["features"]] == ["node/1", "node/2"]
     assert _places_search_bboxes() == tiles
-    assert out["metadata"]["units"] == 9
+    assert out["metadata"]["credits"] == 9
     assert out["metadata"]["evaluated_at"] == "2026-08-10T16:00:00Z"
 
 
@@ -526,7 +526,7 @@ def test_merge_place_collections_sums_tile_metadata():
                     }
                 ],
                 "metadata": {
-                    "units": 3,
+                    "credits": 3,
                     "evaluated_at": "2026-08-10T16:00:00Z",
                     "hint": "tile 0",
                     "input_count": 4,
@@ -544,7 +544,7 @@ def test_merge_place_collections_sums_tile_metadata():
                     }
                 ],
                 "metadata": {
-                    "units": 5,
+                    "credits": 5,
                     "evaluated_at": "2026-08-10T16:00:01Z",
                     "input_count": 6,
                     "kept_count": 2,
@@ -555,7 +555,7 @@ def test_merge_place_collections_sums_tile_metadata():
         ]
     )
     assert [f["id"] for f in out["features"]] == ["node/1", "node/2"]
-    assert out["metadata"]["units"] == 8
+    assert out["metadata"]["credits"] == 8
     assert out["metadata"]["evaluated_at"] == "2026-08-10T16:00:00Z"
     assert out["metadata"]["input_count"] == 10
     assert out["metadata"]["kept_count"] == 3

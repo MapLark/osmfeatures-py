@@ -73,7 +73,7 @@ def rate_limit_sleep():
 
 @pytest.fixture(autouse=True)
 def usage_probe(client: OSMFeaturesClient):
-    """Print unit-budget snapshots before and after each test.
+    """Print credit snapshots before and after each test.
 
     Calls ``GET /v1/usage`` (API key auth) at the start and end of every test
     so you can see exactly how many credits each example consumes.
@@ -88,18 +88,18 @@ def usage_probe(client: OSMFeaturesClient):
     if before:
         print(
             f"\n[usage:before] tier={before['tier']}"
-            f"  used={before['usage_this_month']}"
-            f"  remaining={before['remaining_this_month']}"
+            f"  used={before['credits_this_month']}"
+            f"  limit={before['credits_per_month']}"
         )
 
     yield
 
     after = _snapshot()
     if after and before:
-        delta = after["usage_this_month"] - before["usage_this_month"]
+        delta = after["credits_this_month"] - before["credits_this_month"]
         print(
             f"[usage:after]  tier={after['tier']}"
-            f"  used={after['usage_this_month']}"
-            f"  remaining={after['remaining_this_month']}"
+            f"  used={after['credits_this_month']}"
+            f"  limit={after['credits_per_month']}"
             f"  charged={delta:+d}"
         )

@@ -266,17 +266,16 @@ class OSMFeaturesClient:
         return self._get_json("/v1/tiers")
 
     def usage(self) -> dict[str, Any]:
-        """Return this month's unit-budget usage for the authenticated API key.
+        """Return this month's credit usage for the authenticated API key.
 
         Calls ``GET /v1/usage`` and returns a dict with:
 
         - ``tier`` - your account tier label.
-        - ``api_key_id`` - UUID of the active API key.
-        - ``units_per_month`` - monthly budget (``None`` for unlimited tiers).
-        - ``usage_this_month`` - units consumed so far this month.
-        - ``remaining_this_month`` - units remaining (``None`` for unlimited).
+        - ``credits_per_month`` - monthly credit budget (``None`` for unlimited tiers).
+        - ``credits_this_month`` - credits consumed so far this month.
+        - ``requests_this_month`` / ``avg_credits_per_request`` / ``requests_remaining_estimate`` - billed requests, their mean cost, and how many more fit.
         - ``period_start`` / ``period_end`` - the usage cycle; counters reset at ``period_end``.
-        - ``upgrade_urls`` - each higher paid tier to a dashboard link where the account owner pays.
+        - ``upgrade_url`` - dashboard plan page where the account owner pays (``None`` on business and enterprise).
         """
 
         def _do() -> requests.Response:
@@ -333,7 +332,7 @@ class OSMFeaturesClient:
         min_length_m, max_length_m, min_area_m2, max_area_m2:
             Geometry size filters.
         disable_budget_warning:
-            Suppress the unit-budget warning for large requests.
+            Suppress the credit-budget warning for large requests.
 
         Returns
         -------

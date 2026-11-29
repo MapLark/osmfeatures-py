@@ -209,8 +209,13 @@ def build_server(
 
     @mcp.tool()
     async def usage() -> dict[str, Any]:
-        """Plan, credits used and left this cycle, when they reset (period_end), geocode allowance. plans gives price (prices by currency), credits per month, overage rate and limits for your plan and each higher one, each with an upgrade_url; you cannot buy a plan, so give the user the link when credits are low or a call was throttled. Per-call cost is X-Usage-Units-Charged in a result's response_headers."""
+        """Plan, credits used and left this cycle (credits_this_month of credits_per_month), average credits per request, when they reset (period_end), geocode allowance. Call tiers to compare plans. Per-call cost is X-Usage-Credits-Charged in a result's response_headers."""
         return await get_session().usage()
+
+    @mcp.tool()
+    async def tiers() -> dict[str, Any]:
+        """Self-serve plans side by side: price (prices by currency), credits and geocode requests per month, overage rate, row limit, timeout, concurrency, requests per second (req_per_second sustained, req_per_second_burst bucket; one limit for query, count, density, places, routes) and the largest tagged search window (max_bbox_km2_equatorial, an equatorial figure that is smaller at high latitudes; max_radius_km). current is the user's plan. Use it when the user asks about plans, credits run low, or a call was throttled or refused for size, rate or quota (a free user past the monthly credits is slowed to 0.5 requests per second until the cycle resets); with usage (credits used so far, average per request, period_end) say which plan fits and why. In a plan table show est_requests_per_month (what credits mean in requests: the user's own average cost per request, see avg_basis) next to credits, and max_concurrent (parallel queries), not requests per second; give rates only when the user asks or a call hit a rate limit. You cannot buy a plan: give the user upgrade_url (the plan page). Enterprise is by contract and not listed."""
+        return await get_session().tiers()
 
     @mcp.tool()
     async def geocode_status() -> dict[str, Any]:

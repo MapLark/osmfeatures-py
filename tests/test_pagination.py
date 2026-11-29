@@ -83,11 +83,11 @@ def test_query_forwards_response_headers(client):
         json=make_feature_collection([make_test_feature("way/1")]),
         headers={
             **pagination_headers([make_test_feature("way/1")]),
-            "X-Usage-Units-Charged": "7",
+            "X-Usage-Credits-Charged": "7",
         },
     )
     result = client.query(bbox="0,0,1,1", tags=["building"])
-    assert result["response_headers"]["X-Usage-Units-Charged"] == "7"
+    assert result["response_headers"]["X-Usage-Credits-Charged"] == "7"
 
 
 @rsps.activate
@@ -100,11 +100,11 @@ def test_query_within_forwards_response_headers(client):
         json=make_feature_collection([make_test_feature("node/1")]),
         headers={
             **pagination_headers([make_test_feature("node/1")]),
-            "X-Usage-Units-Charged": "4",
+            "X-Usage-Credits-Charged": "4",
         },
     )
     result = client.query(within="relation/155790", type="node", tags=["amenity"])
-    assert result["response_headers"]["X-Usage-Units-Charged"] == "4"
+    assert result["response_headers"]["X-Usage-Credits-Charged"] == "4"
 
 
 @rsps.activate
@@ -133,7 +133,7 @@ def test_query_bbox_tiles_sums_usage_headers(client):
             json=make_feature_collection([make_test_feature(fid)]),
             headers={
                 **pagination_headers([make_test_feature(fid)]),
-                "X-Usage-Units-Charged": units,
+                "X-Usage-Credits-Charged": units,
             },
         )
 
@@ -141,7 +141,7 @@ def test_query_bbox_tiles_sums_usage_headers(client):
 
     assert [f.id for f in result.features] == ["way/1", "way/2"]
     assert _bboxes("/v3/osm_features") == tiles
-    assert result["response_headers"]["X-Usage-Units-Charged"] == "8"
+    assert result["response_headers"]["X-Usage-Credits-Charged"] == "8"
 
 
 def test_query_bbox_tiles_requires_bbox(client):

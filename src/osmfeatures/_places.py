@@ -45,7 +45,7 @@ AUTO_SPLIT_REQUIRES_BBOX = (
 )
 
 
-_SUM_META_KEYS = ("units", "input_count", "kept_count", "hours_parsed")
+_SUM_META_KEYS = ("credits", "input_count", "kept_count", "hours_parsed")
 
 
 def _merge_place_metadata(metas: list[dict[str, Any]]) -> dict[str, Any]:

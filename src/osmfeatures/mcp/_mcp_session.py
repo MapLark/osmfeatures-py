@@ -27,10 +27,12 @@ from ._preview import is_density_grid, normalize_save_as, validate_collection_id
 SUMMARY_ITEM_CAP = 40
 _STORE_MAX_COLLECTIONS = 64
 _PLAN_KEYS = (
-    "label", "prices", "units_per_month", "geocode_per_month", "overage_usd_per_thousand",
+    "label", "prices", "credits_per_month", "geocode_per_month", "overage_usd_per_thousand",
     "overage_eur_per_thousand", "max_limit", "timeout_s", "max_concurrent",
 )
-_CONTEXT_KEYS = ("evaluated_at", "timezone", "units")
+_TYPICAL_CREDITS_PER_REQUEST = 1.67  # prod average; the dashboard plan page divides by the same figure
+_KM_PER_DEG = 111.32  # equatorial; the plan page uses the same figure. Real area shrinks with latitude.
+_CONTEXT_KEYS = ("evaluated_at", "timezone", "credits")
 _HOURS_KEYS = ("evaluated_at", "timezone")
 # Router 200-body diagnostics. Planner summaries used to drop these, so a
 # no_path_within_area looked identical to a snap miss.
@@ -39,7 +41,7 @@ _ROUTE_HINT_KEYS = (
     "search_buffer_m",
     "snap_radius_m",
     "nearest_edge_distance_m",
-    "units",
+    "credits",
 )
 
 
@@ -780,20 +782,38 @@ class GeoAgentSession:
         return await invoke_client(self._client, "geocode_status")
 
     async def usage(self) -> dict[str, Any]:
-        """Credits left this cycle (``GET /v1/usage``), plus ``plans``: price and limits of the
-        current and each higher tier (``GET /v1/tiers``) with its ``upgrade_url``."""
-        out = await invoke_client(self._client, "usage")
-        try:
-            catalog = {t["id"]: t for t in (await invoke_client(self._client, "tiers"))["tiers"]}
-        except Exception:  # noqa: BLE001 - the catalog calls Stripe (502 when it is down); credits still matter
-            return out
-        urls = out.get("upgrade_urls") or {}
-        out["plans"] = {
-            tier: {k: catalog[tier].get(k) for k in _PLAN_KEYS} | ({"upgrade_url": urls[tier]} if tier in urls else {})
-            for tier in [out.get("tier"), *urls]
-            if tier in catalog
+        """Credits used and left this cycle (``GET /v1/usage``). ``upgrade_url`` is the plan page."""
+        return await invoke_client(self._client, "usage")
+
+    async def tiers(self) -> dict[str, Any]:
+        """Self-serve plans (``GET /v1/tiers``): price, credits, rates and limits, the tagged search
+        window in km (bbox as an equatorial km², radius in km), ``est_requests_per_month`` (credits divided by the user's average cost per request, else a typical one), per-second request rate, and the caller's ``current`` tier."""
+        me = await self.usage()
+        catalog = (await invoke_client(self._client, "tiers"))["tiers"]
+        mine = me.get("avg_credits_per_request")
+        avg = mine or _TYPICAL_CREDITS_PER_REQUEST
+        plans: dict[str, Any] = {}
+        for t in catalog:
+            if t["id"] == "enterprise":  # by contract: no price, no self-serve upgrade
+                continue
+            plan = {k: t.get(k) for k in _PLAN_KEYS}
+            # One bucket covers query, count, density, places, routes and Overpass; tile is not served here.
+            plan["req_per_second"] = (t.get("req_per_second") or {}).get("geojson")
+            plan["req_per_second_burst"] = (t.get("req_per_second_burst") or {}).get("geojson")
+            bbox, radius = t.get("max_bbox_area_tagged"), t.get("max_around_radius_m_tagged")
+            n = t["credits_per_month"] / avg
+            step = 100_000 if n >= 1_000_000 else 1000  # as the plan page rounds
+            plan["est_requests_per_month"] = round(n / step) * step
+            plan["max_bbox_km2_equatorial"] = None if bbox is None else round(bbox * _KM_PER_DEG**2)
+            plan["max_radius_km"] = None if radius is None else round(radius / 1000, 1)
+            plans[t["id"]] = plan
+        return {
+            "current": me.get("tier"),
+            "upgrade_url": me.get("upgrade_url"),
+            "avg_credits_per_request": round(avg, 2),
+            "avg_basis": "your usage this cycle" if mine else "typical request (no billed requests yet)",
+            "plans": plans,
         }
-        return out
 
     async def routes_isochrone(
         self,

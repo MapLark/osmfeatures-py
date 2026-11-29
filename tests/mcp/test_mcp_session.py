@@ -53,7 +53,7 @@ def _fc(*feats: dict) -> dict:
     return {
         "type": "FeatureCollection",
         "features": list(feats),
-        "metadata": {"units": 1, "evaluated_at": "2026-08-10T18:00:00Z"},
+        "metadata": {"credits": 1, "evaluated_at": "2026-08-10T18:00:00Z"},
     }
 
 
@@ -176,13 +176,13 @@ async def test_with_search_origin_preserves_feature_collection_metadata():
         features=[feat],
         evaluated_at="2026-08-10T16:00:00Z",
         timezone="Europe/Stockholm",
-        units=1,
+        credits=1,
     )
     out = with_search_origin(fc, {"lat": 59.316, "lng": 18.075})
     assert out["search_origin"] == {"lat": 59.316, "lng": 18.075}
     assert out["evaluated_at"] == "2026-08-10T16:00:00Z"
     assert out["timezone"] == "Europe/Stockholm"
-    assert out["units"] == 1
+    assert out["credits"] == 1
     assert "search_origin" not in fc
 
 
@@ -194,7 +194,7 @@ async def test_cafes_near_me_place_list():
             {"feature": _feat("node/1", 18.075, 59.316, name="Drop Coffee"), "distance_m": 84.0},
             {"feature": _feat("node/2", 18.076, 59.317, name="Cafe Pascal"), "distance_m": 210.0},
         ],
-        "units": 2,
+        "credits": 2,
         "evaluated_at": "2026-08-10T16:00:00Z",
     }
     session = GeoAgentSession(client)
@@ -203,7 +203,7 @@ async def test_cafes_near_me_place_list():
     assert out["collection_id"] == "fc_1"
     assert out["count"] == 2
     assert out["evaluated_at"] == "2026-08-10T16:00:00Z"
-    assert out["units"] == 2
+    assert out["credits"] == 2
     assert out["items"][0]["name"] == "Drop Coffee"
     assert out["items"][0]["tags"] == {}
     assert out["items"][0]["distance_m"] == 84.0
@@ -401,7 +401,7 @@ async def test_filter_open_keeps_nearby_distance():
             {"feature": _feat("node/2", 18.076, 59.317, name="Closed Near", status="closed"), "distance_m": 90.0},
             {"feature": _feat("node/3", 18.08, 59.32, name="Open Far", status="open"), "distance_m": 210.0},
         ],
-        "units": 3,
+        "credits": 3,
         "evaluated_at": "2026-08-10T16:00:00Z",
     }
     session = GeoAgentSession(client)
@@ -520,7 +520,7 @@ async def test_route_failure_summary_keeps_reason():
         "status": "no_path_within_area",
         "reason": "Could not form a complete distance matrix between stops. Retry with a larger search_buffer_m (used 500.0).",
         "search_buffer_m": 500.0,
-        "units": 7,
+        "credits": 7,
         "geometry": {"type": "LineString", "coordinates": []},
     }
     client.isochrone = {
@@ -540,7 +540,7 @@ async def test_route_failure_summary_keeps_reason():
     assert opt["status"] == "no_path_within_area"
     assert "search_buffer_m" in opt["reason"]
     assert opt["search_buffer_m"] == 500.0
-    assert opt["units"] == 7
+    assert opt["credits"] == 7
     assert client.calls[-1][1]["travel_mode"] == "WALK"
     iso = await session.routes_isochrone(origin={"lon": 18.075, "lat": 59.316}, max_distance_m=800)
     assert iso["status"] == "start_unreachable"
@@ -714,7 +714,7 @@ async def test_density_stores_bins_and_summarizes_scalars():
         "features": features,
         "total": 80,
         "truncated": False,
-        "response_headers": {"X-Usage-Units-Charged": "12"},
+        "response_headers": {"X-Usage-Credits-Charged": "12"},
     }
     session = GeoAgentSession(client)
     out = await session.density(
@@ -741,7 +741,7 @@ async def test_density_stores_bins_and_summarizes_scalars():
     assert client.calls[0][1]["cell_deg"] == 0.1
     assert client.calls[0][1]["disable_budget_warning"] is True
     assert client.calls[0][1]["tags"] == ["place"]
-    assert out["response_headers"] == {"X-Usage-Units-Charged": "12"}
+    assert out["response_headers"] == {"X-Usage-Credits-Charged": "12"}
 
 
 async def test_density_summarizes_typed_collection():
@@ -770,7 +770,7 @@ async def test_query_and_details_summaries():
     client.details = {
         "status": "ok",
         "feature": _feat("node/1", 18.075, 59.316, name="Drop Coffee", status="open"),
-        "units": 1,
+        "credits": 1,
         "evaluated_at": "2026-08-10T16:00:00Z",
         "timezone": "Europe/Stockholm",
     }
@@ -785,7 +785,7 @@ async def test_query_and_details_summaries():
     assert detail["item"]["tags"] == {}
     assert detail["evaluated_at"] == "2026-08-10T16:00:00Z"
     assert detail["timezone"] == "Europe/Stockholm"
-    assert detail["units"] == 1
+    assert detail["credits"] == 1
     exported = session.export_geojson(detail["collection_id"])
     assert exported["features"][0]["id"] == "node/1"
     assert exported["features"][0]["geometry"]["coordinates"] == [18.075, 59.316]

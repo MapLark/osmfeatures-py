@@ -58,11 +58,11 @@ def response_headers_dict(headers: Any) -> dict[str, str]:
     return {str(k): str(v) for k, v in items}
 
 
-_USAGE_UNITS_HEADER = "X-Usage-Units-Charged"
+_USAGE_CREDITS_HEADER = "X-Usage-Credits-Charged"
 
 
 def merge_response_headers(blobs: list[dict[str, str]]) -> dict[str, str] | None:
-    """Merge tiled ``response_headers``. Sum billed units; keep first tile otherwise.
+    """Merge tiled ``response_headers``. Sum billed credits; keep first tile otherwise.
 
     Returns ``None`` when no tile carried headers.
     """
@@ -73,7 +73,7 @@ def merge_response_headers(blobs: list[dict[str, str]]) -> dict[str, str] | None
     seen = False
     for blob in blobs:
         for key, value in blob.items():
-            if key.lower() != "x-usage-units-charged":
+            if key.lower() != "x-usage-credits-charged":
                 continue
             try:
                 total += int(value)
@@ -82,9 +82,9 @@ def merge_response_headers(blobs: list[dict[str, str]]) -> dict[str, str] | None
             seen = True
     if seen:
         for key in list(out):
-            if key.lower() == "x-usage-units-charged":
+            if key.lower() == "x-usage-credits-charged":
                 del out[key]
-        out[_USAGE_UNITS_HEADER] = str(total)
+        out[_USAGE_CREDITS_HEADER] = str(total)
     return out
 
 
@@ -195,8 +195,8 @@ def raise_for_response(resp: Any) -> None:
             ),
             error_code=body.get("error", ""),
             tier=body.get("tier", ""),
-            units=body.get("units"),
-            max_units_per_request=body.get("max_units_per_request"),
+            credits=body.get("credits"),
+            max_credits_per_request=body.get("max_credits_per_request"),
             retry_after=retry_after,
         )
     if not (200 <= status < 300):
@@ -232,7 +232,7 @@ def build_rate_limit_error(resp: Any) -> OSMFeaturesRateLimitError:
         body.get("detail", body.get("message", "Rate limit exceeded")),
         error_code=body.get("error", ""),
         tier=body.get("tier", ""),
-        units=body.get("units"),
-        max_units_per_request=body.get("max_units_per_request"),
+        credits=body.get("credits"),
+        max_credits_per_request=body.get("max_credits_per_request"),
         retry_after=retry_after,
     )
