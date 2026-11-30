@@ -149,10 +149,10 @@ class FakeClient:
     def tiers(self):
         self.calls.append(("tiers", {}))
         return {"tiers": [
-            {"id": "free", "label": "Free", "prices": {"usd": 0}, "credits_per_month": 16000,
+            {"id": "free", "label": "Free", "prices": {"usd": 0}, "credits_per_month": 18000,
              "max_bbox_area_tagged": 0.04, "max_around_radius_m_tagged": 16000,
              "req_per_second": {"geojson": 4, "tile": 10}, "req_per_second_burst": {"geojson": 8, "tile": 50}},
-            {"id": "pro", "label": "Pro", "prices": {"usd": 49, "eur": 45}, "credits_per_month": 850000,
+            {"id": "pro", "label": "Pro", "prices": {"usd": 49, "eur": 45}, "credits_per_month": 1000000,
              "max_bbox_area_tagged": 0.06, "max_around_radius_m_tagged": 22000,
              "req_per_second": {"geojson": 20, "tile": 30}, "req_per_second_burst": {"geojson": 40, "tile": 120}},
             {"id": "enterprise", "label": "Enterprise", "prices": None, "credits_per_month": None},
@@ -540,7 +540,7 @@ async def test_call_tool_geocode_reverse_and_status(stack):
     assert plans["plans"]["free"]["max_bbox_km2_equatorial"] == 496  # 0.04 deg² × 111.32²
     assert plans["plans"]["pro"]["max_radius_km"] == 22.0
     assert (plans["avg_credits_per_request"], plans["avg_basis"]) == (2.0, "your usage this cycle")
-    assert (plans["plans"]["free"]["est_requests_per_month"], plans["plans"]["pro"]["est_requests_per_month"]) == (8000, 425000)
+    assert (plans["plans"]["free"]["est_requests_per_month"], plans["plans"]["pro"]["est_requests_per_month"]) == (9000, 500000)
     assert (plans["plans"]["free"]["req_per_second"], plans["plans"]["free"]["req_per_second_burst"]) == (4, 8)
 
 
