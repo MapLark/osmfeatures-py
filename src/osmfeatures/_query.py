@@ -72,6 +72,10 @@ timeout:
     Wall-clock seconds for a tiled request (``auto_split`` or ``bbox_tiles``).
     ``None`` for no cap. Raises ``OSMFeaturesTimeoutError`` when exceeded.
     A single HTTP request uses the client's ``timeout``.
+server_timeout:
+    Seconds the API may spend on each request before stopping it (HTTP 400
+    ``query_timeout``, billed for its time). Omit for the plan timeout. A
+    value above it is HTTP 400 ``timeout_exceeds_tier``.
 accept:
     Response format. Default is GeoJSON. Other formats (CSV, TSV,
     FlatGeobuf, GeoParquet) return a :class:`BinaryQueryResult` and are
@@ -136,6 +140,7 @@ def _query_filters(
     members: bool | None = None,
     clip_geometry: bool | None = None,
     geometry: Any = None,
+    server_timeout: int | None = None,
 ) -> dict[str, Any]:
     """Omit ``None`` so the API keeps its defaults."""
     params: dict[str, Any] = {}
@@ -177,6 +182,8 @@ def _query_filters(
         params["clip_geometry"] = clip_geometry
     if geometry is not None:
         params["geometry"] = geometry
+    if server_timeout is not None:
+        params["timeout"] = server_timeout
     return params
 
 
@@ -212,6 +219,7 @@ async def execute_query(
     auto_split: bool = False,
     auto_split_skip_count: bool = True,
     timeout: float | None = DEFAULT_QUERY_ALL_TIMEOUT_S,
+    server_timeout: int | None = None,
 ) -> OSMFeatureCollection | BinaryQueryResult:
     """Run a v3 query via *raw_query* / *request* / *count* (sync or async)."""
     limit = _resolve_query_limit(limit)
@@ -235,6 +243,7 @@ async def execute_query(
         members=members,
         clip_geometry=clip_geometry,
         geometry=geometry,
+        server_timeout=server_timeout,
     )
     if not is_geojson_accept(accept):
         if auto_split:

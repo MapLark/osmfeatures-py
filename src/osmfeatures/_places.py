@@ -110,6 +110,7 @@ async def execute_places_search(
     auto_split: bool = False,
     auto_split_skip_count: bool = True,
     timeout: float | None = DEFAULT_QUERY_ALL_TIMEOUT_S,
+    server_timeout: int | None = None,
 ) -> dict[str, Any]:
     """POST places/search, optionally tiling *bbox* like :func:`execute_query`."""
     if bbox_tiles != 1 and not isinstance(bbox, str):
@@ -135,6 +136,8 @@ async def execute_places_search(
     assert isinstance(bbox, str)
 
     count_kwargs: dict[str, Any] = {"way_shape": "polygon"}
+    if server_timeout is not None:
+        count_kwargs["server_timeout"] = server_timeout
     if tags is not None:
         count_kwargs["tags"] = list(tags)
     hours_on = _hours_on(open_now, as_of)

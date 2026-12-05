@@ -77,6 +77,7 @@ _SPATIAL_OPTIONS = [
     click.option("--max-length-m", "max_length_m", default=None, type=float, help="Maximum line length in metres"),
     click.option("--min-area-m2", "min_area_m2", default=None, type=float, help="Minimum polygon area in square metres"),
     click.option("--max-area-m2", "max_area_m2", default=None, type=float, help="Maximum polygon area in square metres"),
+    click.option("--server-timeout", "server_timeout", default=None, type=click.IntRange(min=1), help="Seconds the API may spend on a request (omit for the plan timeout)"),
 ]
 
 
@@ -135,6 +136,7 @@ def query_cmd(
     max_length_m: float | None,
     min_area_m2: float | None,
     max_area_m2: float | None,
+    server_timeout: int | None,
     limit: int | None,
     output_format: str,
     accept: str | None,
@@ -177,6 +179,8 @@ def query_cmd(
         params["min_area_m2"] = min_area_m2
     if max_area_m2 is not None:
         params["max_area_m2"] = max_area_m2
+    if server_timeout is not None:
+        params["server_timeout"] = server_timeout
     if limit is not None:
         params["limit"] = limit
     if accept:
@@ -243,6 +247,7 @@ def count_cmd(
     max_length_m: float | None,
     min_area_m2: float | None,
     max_area_m2: float | None,
+    server_timeout: int | None,
     group_by: str | None,
     limit: int | None,
     disable_budget_warning: bool,
@@ -287,6 +292,8 @@ def count_cmd(
         params["min_area_m2"] = min_area_m2
     if max_area_m2 is not None:
         params["max_area_m2"] = max_area_m2
+    if server_timeout is not None:
+        params["server_timeout"] = server_timeout
     if limit is not None:
         params["limit"] = limit
     if disable_budget_warning:
@@ -340,6 +347,7 @@ def density_cmd(
     max_length_m: float | None,
     min_area_m2: float | None,
     max_area_m2: float | None,
+    server_timeout: int | None,
     cell_deg: float | None,
     limit: int | None,
     disable_budget_warning: bool,
@@ -384,6 +392,8 @@ def density_cmd(
         params["min_area_m2"] = min_area_m2
     if max_area_m2 is not None:
         params["max_area_m2"] = max_area_m2
+    if server_timeout is not None:
+        params["server_timeout"] = server_timeout
     if limit is not None:
         params["limit"] = limit
     if disable_budget_warning:

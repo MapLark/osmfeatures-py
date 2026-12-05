@@ -40,6 +40,7 @@ from ._http import (
     is_429_retryable,
     raise_for_response,
     response_headers_dict,
+    server_timeout_params,
 )
 from .models import (
     BinaryQueryResult,
@@ -141,12 +142,12 @@ class AsyncOSMFeaturesClient:
         resp = await self._request(params, accept=accept, path=path)
         return OSMFeatureCollection.from_http(resp.json(), resp.headers)
 
-    async def _post_json(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    async def _post_json(self, path: str, body: dict[str, Any], server_timeout: int | None = None) -> dict[str, Any]:
         """POST JSON; retries only transient 429 (places/routes may be billed on 5xx)."""
         client = await self._get_client()
 
         async def _do() -> httpx.Response:
-            return await client.post(f"{self._base_url}{path}", json=body)
+            return await client.post(f"{self._base_url}{path}", json=body, params=server_timeout_params(server_timeout))
 
         resp = await retry_async(
             _do,
@@ -212,6 +213,7 @@ class AsyncOSMFeaturesClient:
         auto_split: bool = False,
         auto_split_skip_count: bool = True,
         timeout: float | None = DEFAULT_QUERY_ALL_TIMEOUT_S,
+        server_timeout: int | None = None,
     ) -> OSMFeatureCollection | BinaryQueryResult:
         return await execute_query(
             raw_query=self._raw_query,
@@ -244,6 +246,7 @@ class AsyncOSMFeaturesClient:
             auto_split=auto_split,
             auto_split_skip_count=auto_split_skip_count,
             timeout=timeout,
+            server_timeout=server_timeout,
         )
 
     query_async.__doc__ = QUERY_DOC
@@ -269,6 +272,7 @@ class AsyncOSMFeaturesClient:
         min_area_m2: float | None = None,
         max_area_m2: float | None = None,
         disable_budget_warning: bool = False,
+        server_timeout: int | None = None,
     ) -> dict[str, Any]:
         """Count matching OSM features, optionally grouped by a tag.
 
@@ -290,6 +294,8 @@ class AsyncOSMFeaturesClient:
             Geometry size filters.
         disable_budget_warning:
             Suppress the credit-budget warning for large requests.
+        server_timeout:
+            Seconds the API may spend before stopping the request. See :meth:`query_async`.
 
         Returns
         -------
@@ -337,6 +343,8 @@ class AsyncOSMFeaturesClient:
             params["max_area_m2"] = max_area_m2
         if disable_budget_warning:
             params["disable_budget_warning"] = disable_budget_warning
+        if server_timeout is not None:
+            params["timeout"] = server_timeout
 
         param_list = build_params(params)
         client = await self._get_client()
@@ -379,6 +387,7 @@ class AsyncOSMFeaturesClient:
         min_area_m2: float | None = None,
         max_area_m2: float | None = None,
         disable_budget_warning: bool = False,
+        server_timeout: int | None = None,
     ) -> DensityFeatureCollection:
         """Count features per grid cell, returned as occupied cells (points).
 
@@ -400,6 +409,8 @@ class AsyncOSMFeaturesClient:
         disable_budget_warning:
             Set True for large areas, such as a continent, that would
             otherwise fail the per-request unit cap.
+        server_timeout:
+            Seconds the API may spend before stopping the request. See :meth:`query_async`.
 
         Returns
         -------
@@ -436,6 +447,8 @@ class AsyncOSMFeaturesClient:
             params["max_area_m2"] = max_area_m2
         if disable_budget_warning:
             params["disable_budget_warning"] = disable_budget_warning
+        if server_timeout is not None:
+            params["timeout"] = server_timeout
 
         param_list = build_params(params)
         client = await self._get_client()
@@ -492,6 +505,7 @@ class AsyncOSMFeaturesClient:
         auto_split: bool = False,
         auto_split_skip_count: bool = True,
         timeout: float | None = DEFAULT_QUERY_ALL_TIMEOUT_S,
+        server_timeout: int | None = None,
     ) -> dict[str, Any]:
         """Search for places within a bbox or a circle.
 
@@ -527,6 +541,8 @@ class AsyncOSMFeaturesClient:
         timeout:
             Wall-clock seconds allowed for a tiled search. ``None`` for no cap.
             Raises ``OSMFeaturesTimeoutError`` when exceeded.
+        server_timeout:
+            Seconds the API may spend before stopping the request. See :meth:`query_async`.
 
         Returns
         -------
@@ -534,7 +550,7 @@ class AsyncOSMFeaturesClient:
             A GeoJSON FeatureCollection.
         """
         return await execute_places_search(
-            post=lambda body: self._post_json(PLACES_SEARCH_PATH, body),
+            post=lambda body: self._post_json(PLACES_SEARCH_PATH, body, server_timeout),
             count=self.count_async,
             account_tier=self.account_tier_async,
             bbox=bbox,
@@ -548,6 +564,7 @@ class AsyncOSMFeaturesClient:
             auto_split=auto_split,
             auto_split_skip_count=auto_split_skip_count,
             timeout=timeout,
+            server_timeout=server_timeout,
         )
 
     async def places_nearby_async(
@@ -559,6 +576,7 @@ class AsyncOSMFeaturesClient:
         limit: int | None = None,
         open_now: bool = False,
         as_of: str | None = None,
+        server_timeout: int | None = None,
     ) -> dict[str, Any]:
         """Find the places nearest to a point, ranked by straight-line distance.
 
@@ -578,6 +596,8 @@ class AsyncOSMFeaturesClient:
             Keep only places open now.
         as_of:
             ISO timestamp for the opening-hours check, used with ``open_now``.
+        server_timeout:
+            Seconds the API may spend before stopping the request. See :meth:`query_async`.
 
         Returns
         -------
@@ -594,12 +614,15 @@ class AsyncOSMFeaturesClient:
                 open_now=open_now,
                 as_of=as_of,
             ),
+            server_timeout,
         )
 
     async def places_details_async(
         self,
         osm_type: str,
         osm_id: int | str | None = None,
+        *,
+        server_timeout: int | None = None,
     ) -> dict[str, Any]:
         """Fetch one place by OSM type and id (``GET /v1/places/{osm_type}/{osm_id}``).
 
@@ -611,8 +634,10 @@ class AsyncOSMFeaturesClient:
             is omitted.
         osm_id:
             OSM element id. Omit when ``osm_type`` is a combined id.
+        server_timeout:
+            Seconds the API may spend before stopping the request. See :meth:`query_async`.
         """
-        return await self._get_json(places_details_path(osm_type, osm_id))
+        return await self._get_json(places_details_path(osm_type, osm_id), server_timeout_params(server_timeout))
 
     async def routes_isochrone_async(
         self,
@@ -622,6 +647,7 @@ class AsyncOSMFeaturesClient:
         duration_s: float | None = None,
         search_buffer_m: float | None = None,
         travel_mode: RouteTravelMode | None = None,
+        server_timeout: int | None = None,
     ) -> dict[str, Any]:
         """Compute the area reachable from an origin on the walk/bike network.
 
@@ -640,6 +666,8 @@ class AsyncOSMFeaturesClient:
             Search buffer in metres around the route, sent to the API as is.
         travel_mode:
             ``"WALK"`` or ``"BICYCLE"``.
+        server_timeout:
+            Seconds the API may spend before stopping the request. See :meth:`query_async`.
         """
         return await self._post_json(
             ROUTES_ISOCHRONE_PATH,
@@ -650,6 +678,7 @@ class AsyncOSMFeaturesClient:
                 search_buffer_m=search_buffer_m,
                 travel_mode=travel_mode,
             ),
+            server_timeout,
         )
 
     async def routes_path_async(
@@ -658,6 +687,7 @@ class AsyncOSMFeaturesClient:
         stops: list[dict[str, float]],
         search_buffer_m: float | None = None,
         travel_mode: RouteTravelMode | None = None,
+        server_timeout: int | None = None,
     ) -> dict[str, Any]:
         """Route through stops in the given order (``POST /v1/routes/path``).
 
@@ -669,6 +699,8 @@ class AsyncOSMFeaturesClient:
             Search buffer in metres around the route, sent to the API as is.
         travel_mode:
             ``"WALK"`` or ``"BICYCLE"``.
+        server_timeout:
+            Seconds the API may spend before stopping the request. See :meth:`query_async`.
         """
         return await self._post_json(
             ROUTES_PATH_PATH,
@@ -677,6 +709,7 @@ class AsyncOSMFeaturesClient:
                 search_buffer_m=search_buffer_m,
                 travel_mode=travel_mode,
             ),
+            server_timeout,
         )
 
     async def routes_optimized_path_async(
@@ -687,6 +720,7 @@ class AsyncOSMFeaturesClient:
         search_buffer_m: float | None = None,
         loop: bool | None = None,
         travel_mode: RouteTravelMode | None = None,
+        server_timeout: int | None = None,
     ) -> dict[str, Any]:
         """Visit all stops in the shortest order, starting from ``start``.
 
@@ -704,6 +738,8 @@ class AsyncOSMFeaturesClient:
             If True, the route returns to ``start``.
         travel_mode:
             ``"WALK"`` or ``"BICYCLE"``.
+        server_timeout:
+            Seconds the API may spend before stopping the request. See :meth:`query_async`.
         """
         return await self._post_json(
             ROUTES_OPTIMIZED_PATH_PATH,
@@ -714,6 +750,7 @@ class AsyncOSMFeaturesClient:
                 loop=loop,
                 travel_mode=travel_mode,
             ),
+            server_timeout,
         )
 
     async def geocode_async(self, q: str) -> dict[str, Any]:

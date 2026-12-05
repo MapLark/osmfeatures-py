@@ -241,6 +241,8 @@ async def count_tile_total(
         stat["way_shape"] = way_shape
     if disable_budget_warning:
         stat["disable_budget_warning"] = True
+    if params.get("timeout") is not None:
+        stat["server_timeout"] = params["timeout"]
     body = await await_maybe(count(**stat))
     return int(body["total"])
 

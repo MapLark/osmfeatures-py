@@ -106,6 +106,11 @@ def join_tags(tags: Any) -> str | None:
     return ",".join(items) if items else None
 
 
+def server_timeout_params(server_timeout: int | None) -> dict[str, Any] | None:
+    """The API's ``timeout`` query parameter, or None to keep the plan timeout."""
+    return None if server_timeout is None else {"timeout": server_timeout}
+
+
 def build_params(kwargs: dict[str, Any]) -> list[tuple[str, Any]]:
     """Convert SDK kwargs to a list of (key, value) pairs for requests.
 
