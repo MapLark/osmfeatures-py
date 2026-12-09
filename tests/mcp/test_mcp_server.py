@@ -39,7 +39,6 @@ _EXPECTED_TOOLS = frozenset(
         "export_geojson",
         "geocode",
         "geocode_reverse",
-        "geocode_status",
         "usage",
         "tiers",
     }
@@ -94,7 +93,6 @@ class FakeClient:
         self.density_result: dict | None = None
         self.geocode_result: dict | None = None
         self.geocode_reverse_result: dict | None = None
-        self.geocode_status_result: dict | None = None
 
     def places_search(self, **kwargs):
         self.calls.append(("places_search", kwargs))
@@ -142,10 +140,6 @@ class FakeClient:
             args["zoom"] = zoom
         self.calls.append(("geocode_reverse", args))
         return self.geocode_reverse_result
-
-    def geocode_status(self):
-        self.calls.append(("geocode_status", {}))
-        return self.geocode_status_result
 
     def tiers(self):
         self.calls.append(("tiers", {}))
@@ -301,10 +295,7 @@ async def test_build_server_wires_instructions_and_tools():
     assert "Use bbox for places_search" in (geocode.description or "")
     reverse = next(t for t in tools if t.name == "geocode_reverse")
     assert "Use bbox for places_search" in (reverse.description or "")
-    status = next(t for t in tools if t.name == "geocode_status")
-    assert "Not a place lookup" in (status.description or "")
     assert "geocode_reverse" in mcp.instructions
-    assert "geocode_status" in mcp.instructions
     band = next(t for t in tools if t.name == "pairs_within")
     assert "unordered pair" in (band.description or "")
     assert "500000 comparisons" in (band.description or "")
@@ -515,11 +506,6 @@ async def test_call_tool_geocode_reverse_and_status(stack):
             "bbox": "18.06,59.32,18.08,59.33",
         },
     }
-    client.geocode_status_result = {
-        "status": "ok",
-        "message": "OK",
-        "data_updated": "2026-01-01T00:00:00.000+0000",
-    }
     out = await _call(mcp, "geocode_reverse", lat=59.325, lon=18.071)
     assert client.calls[-1] == ("geocode_reverse", {"lat": 59.325, "lon": 18.071})
     assert out["place"]["label"].startswith("Gamla stan")
@@ -529,9 +515,6 @@ async def test_call_tool_geocode_reverse_and_status(stack):
         {"lat": 59.325, "lon": 18.071, "zoom": 14},
     )
     assert zoomed["status"] == "ok"
-    health = await _call(mcp, "geocode_status")
-    assert client.calls[-1] == ("geocode_status", {})
-    assert health["status"] == "ok"
     left = await _call(mcp, "usage")
     assert left == {"tier": "free", "credits_this_month": 5, "avg_credits_per_request": 2.0, "upgrade_url": "https://x/plan"}
     plans = await _call(mcp, "tiers")

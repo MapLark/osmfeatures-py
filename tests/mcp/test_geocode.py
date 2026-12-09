@@ -252,15 +252,9 @@ async def test_session_geocode_reverse_and_status_do_not_store_a_collection():
                 },
             }
 
-        def geocode_status(self) -> dict:
-            return {"status": "ok", "message": "OK"}
-
     session = GeoAgentSession(_Client())
     rev = await session.geocode_reverse(59.325, 18.071, zoom=10)
-    health = await session.geocode_status()
     assert_no_coordinate_arrays(rev)
-    assert_no_coordinate_arrays(health)
     assert rev["place"]["label"] == "Gamla stan"
-    assert health["status"] == "ok"
     with pytest.raises(KeyError):
         session.get("fc_1")
