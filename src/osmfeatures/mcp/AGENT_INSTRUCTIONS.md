@@ -101,14 +101,20 @@ Choose a tool:
   filter_open.
 - How many or a breakdown (cuisine): count. Neighborhood name lists stay
   places_search; group the items prefix by tags.cuisine when items_truncated.
+- Worldwide frequency of a key or tag, its common values, or the keys and tags
+  used with it: taginfo (amenity or amenity=cafe). common_values and used_with
+  are the first page; common_values_total and used_with_total are the full
+  counts. A used_with row with no value is a key. Free and updated weekly; it
+  does not spend credits. A count inside a named place stays count.
 - Heatmap, density map, or where features concentrate: density, then preview_map
   (not query). Named country or region: geocode for bbox, then density with
   tags=["amenity"] for an amenity heatmap (prefer tags=["amenity"] over a value list;
   not amenity=*). Building
   footprints: tags=["building"], type=way, way_shape=polygon. Occupied degree-grid
   bins; preview_map on the collection_id draws the heatmap (do not dump GeoJSON).
-  Europe tags=["place"] is bbox -26,33,52,72 (under 80 degrees and 4000 deg²)
-  with cell_deg 0.1. A positive tags filter is required (tags=["place"] or tags=["a|b"]). If the unit
+  The window must span under 80 degrees and fit the plan's area cap (free 100 deg²,
+  starter 200, pro 400, business 1000, enterprise unlimited; all of Europe needs
+  enterprise). cell_deg defaults to 0.1. A positive tags filter is required (tags=["place"] or tags=["a|b"]). If the unit
   cap 400s, pass disable_budget_warning=true. Empty space is cold because those
   cells were not returned.
 - Size / area / length of a park, lake, country, or other polygon: geocode for

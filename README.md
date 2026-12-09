@@ -172,18 +172,17 @@ client.count(
 
 `client.density` calls `GET /v2/osm_features/density`. Occupied grid bins come back as a GeoJSON FeatureCollection of points with `properties.count`, plus `total` and `truncated`. These are not OSM features (no `osm_id` or tags). Omit `cell_deg` for 0.1. `type` omitted is nodes. A positive `tags` filter is required (`tags=["place"]` or `tags=["a|b"]`). `limit` is the max occupied cells (the key's `max_limit` when omitted).
 
-A Europe box (`-26,33,52,72`, about 3042 deg²) fits the density area cap (4000 deg²) and the 80° span. It is above `max_credits_per_request` on every non-enterprise tier, so pass `disable_budget_warning=True` to run it. The same box still 400s on count (area cap 400 deg²). A unit-cap 400 on count can use that flag the same way. A bbox-area 400 cannot.
+The density area cap is per plan: free 100 deg², starter 200, pro 400, business 1000, enterprise unlimited, with an 80° span. Southern Sweden (`11,55,19,60`, 40 deg²) fits every plan. A Europe box (`-26,33,52,72`, about 3042 deg²) needs enterprise. If the per-request unit cap 400s, pass `disable_budget_warning=True` to run anyway; a bbox-area 400 cannot be bypassed. Count with `tags` or `group_by` has the same area caps.
 
 ```python
 client.density(
-    bbox="-26,33,52,72",
+    bbox="11,55,19,60",
     tags=["place"],
     cell_deg=0.1,
-    disable_budget_warning=True,
 )
 ```
 
-CLI: `osmfeatures density --bbox -26,33,52,72 --tags place --cell-deg 0.1 --disable-budget-warning`.
+CLI: `osmfeatures density --bbox 11,55,19,60 --tags place --cell-deg 0.1`.
 
 
 ### Async client
@@ -247,6 +246,7 @@ Results come back as summaries (ids, names, OSM tags, lon/lat scalars, `distance
 - Account: `usage` (`GET /v1/usage`: credits used, reset time, `upgrade_url` for the user to pay; agents cannot buy a plan) and `tiers` (`GET /v1/tiers`: self-serve plans with price, credits, requests per second and the tagged search window, plus the current tier)
 - Routes: `routes_isochrone`, `routes_path`, `routes_optimized_path`
 - Generic OSM: `query`, `count` (histogram / total), `density` (grid bins; `preview_map` the id)
+- Taginfo: `taginfo` (worldwide counts of a key or `key=value`; a page of common values and of keys or tags used with it, with `common_values_total` and `used_with_total`; free, not a MapLark request)
 - Local (no HTTP): `nearest_within`, `pairs_within`, `filter_open`, `point_in_polygon`, `points_in_polygon`
 - Draw / export: `preview_map`, `export_geojson`
 

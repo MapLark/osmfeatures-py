@@ -35,6 +35,7 @@ from ._mcp_session import (
     require_places_search_spatial,
 )
 from ._preview import PreviewServer, mapped_geojson, parse_collection_ids, preview_html, validate_collection_id
+from ._taginfo import DEFAULT_LIMIT, MAX_LIMIT, taginfo_lookup
 
 HTTP_HOST = "127.0.0.1"
 HTTP_PORT = 8081
@@ -344,6 +345,33 @@ def build_server(
         )
 
     @mcp.tool()
+    async def taginfo(
+        query: Annotated[
+            str,
+            Field(
+                description=(
+                    "A key (amenity) or one key=value tag (amenity=cafe). "
+                    "Not amenity=*, not a sentence, and not a place name."
+                )
+            ),
+        ],
+        limit: Annotated[
+            int,
+            Field(
+                ge=1,
+                le=MAX_LIMIT,
+                description=(
+                    "How many common values and co-occurring keys or tags to "
+                    "return. The full counts are common_values_total and "
+                    "used_with_total."
+                ),
+            ),
+        ] = DEFAULT_LIMIT,
+    ) -> dict[str, Any]:
+        """Worldwide counts of one key or key=value tag from taginfo (updated weekly): how often it is used, a page of a key's common values (common_values_total is the full count), and a page of keys and tags used with it (used_with_total is the full count; a row with no value is a key). Free: does not call MapLark and does not spend credits. Not a place or city count; if the user named a place, use count."""
+        return await taginfo_lookup(query, limit=limit)
+
+    @mcp.tool()
     async def density(
         cell_deg: Annotated[
             float | None,
@@ -367,7 +395,7 @@ def build_server(
         disable_budget_warning: bool = False,
         save_as: str | None = None,
     ) -> dict[str, Any]:
-        """Where features are dense. Occupied degree-grid bins. A positive tags filter is required (tags=['place'] or tags=['a|b']). Amenity heatmap: tags=['amenity'], not amenity=*. Europe bbox -26,33,52,72 stays under 80 degrees and 4000 deg²; pass disable_budget_warning=true if the unit cap 400s. Then preview_map the collection_id; the preview draws a heatmap. Summary is lon/lat/count scalars, not coordinates."""
+        """Where features are dense. Occupied degree-grid bins. A positive tags filter is required (tags=['place'] or tags=['a|b']). Amenity heatmap: tags=['amenity'], not amenity=*. The window must span under 80 degrees and fit the plan's area cap (free 100 deg², starter 200, pro 400, business 1000, enterprise unlimited); pass disable_budget_warning=true if the unit cap 400s. Then preview_map the collection_id; the preview draws a heatmap. Summary is lon/lat/count scalars, not coordinates."""
         return await get_session().density(
             cell_deg=cell_deg,
             bbox=bbox,

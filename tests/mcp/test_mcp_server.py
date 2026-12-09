@@ -28,6 +28,7 @@ _EXPECTED_TOOLS = frozenset(
         "routes_optimized_path",
         "query",
         "count",
+        "taginfo",
         "density",
         "nearest_within",
         "pairs_within",

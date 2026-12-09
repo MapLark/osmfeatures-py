@@ -469,10 +469,9 @@ class OSMFeaturesClient:
         ::
 
             client.density(
-                bbox="-26,33,52,72",
+                bbox="11,55,19,60",
                 tags="place",
                 cell_deg=0.1,
-                disable_budget_warning=True,
             )
         """
         params: dict[str, Any] = {}
