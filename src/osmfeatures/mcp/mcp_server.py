@@ -219,11 +219,6 @@ def build_server(
         return await get_session().tiers()
 
     @mcp.tool()
-    async def geocode_status() -> dict[str, Any]:
-        """Nominatim geocoder health. Not a place lookup."""
-        return await get_session().geocode_status()
-
-    @mcp.tool()
     async def routes_isochrone(
         lon: float,
         lat: float,

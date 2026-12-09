@@ -242,7 +242,7 @@ Results come back as summaries (ids, names, OSM tags, lon/lat scalars, `distance
 #### Tools
 
 - Places: `places_search`, `places_nearby`, `places_details`
-- Geocode: `geocode`, `geocode_reverse`, `geocode_status` (`GET /geocode/nominatim/{search,reverse,status}`)
+- Geocode: `geocode`, `geocode_reverse` (`GET /geocode/nominatim/{search,reverse}`)
 - Account: `usage` (`GET /v1/usage`: credits used, reset time, `upgrade_url` for the user to pay; agents cannot buy a plan) and `tiers` (`GET /v1/tiers`: self-serve plans with price, credits, requests per second and the tagged search window, plus the current tier)
 - Routes: `routes_isochrone`, `routes_path`, `routes_optimized_path`
 - Generic OSM: `query`, `count` (histogram / total), `density` (grid bins; `preview_map` the id)

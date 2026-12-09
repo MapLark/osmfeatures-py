@@ -777,10 +777,6 @@ class GeoAgentSession:
             self._client, "geocode_reverse", lat, lon, **kwargs
         )
 
-    async def geocode_status(self) -> dict[str, Any]:
-        """Geocoder health (``GET /geocode/nominatim/status``)."""
-        return await invoke_client(self._client, "geocode_status")
-
     async def usage(self) -> dict[str, Any]:
         """Credits used and left this cycle (``GET /v1/usage``). ``upgrade_url`` is the plan page."""
         return await invoke_client(self._client, "usage")
