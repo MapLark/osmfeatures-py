@@ -215,7 +215,7 @@ def build_server(
 
     @mcp.tool()
     async def tiers() -> dict[str, Any]:
-        """Self-serve plans side by side: price (prices by currency), credits and geocode requests per month, overage rate, row limit, timeout, concurrency, requests per second (req_per_second sustained, req_per_second_burst bucket; one limit for query, count, density, places, routes) and the largest tagged search window (max_bbox_km2_equatorial, an equatorial figure that is smaller at high latitudes; max_radius_km). current is the user's plan. Use it when the user asks about plans, credits run low, or a call was throttled or refused for size, rate or quota (a free user past the monthly credits is slowed to 0.5 requests per second until the cycle resets); with usage (credits used so far, average per request, period_end) say which plan fits and why. In a plan table show est_requests_per_month (what credits mean in requests: the user's own average cost per request, see avg_basis) next to credits, and max_concurrent (parallel queries), not requests per second; give rates only when the user asks or a call hit a rate limit. You cannot buy a plan: give the user upgrade_url (the plan page). Enterprise is by contract and not listed."""
+        """Self-serve plans side by side: price (prices by currency), credits and geocode requests per month, overage rate, row limit, timeout, concurrency, requests per second (req_per_second sustained, req_per_second_burst bucket; one limit for features_query, features_count, features_density, places, routes) and the largest tagged search window (max_bbox_km2_equatorial, an equatorial figure that is smaller at high latitudes; max_radius_km). current is the user's plan. Use it when the user asks about plans, credits run low, or a call was throttled or refused for size, rate or quota (a free user past the monthly credits is slowed to 0.5 requests per second until the cycle resets); with usage (credits used so far, average per request, period_end) say which plan fits and why. In a plan table show est_requests_per_month (what credits mean in requests: the user's own average cost per request, see avg_basis) next to credits, and max_concurrent (parallel queries), not requests per second; give rates only when the user asks or a call hit a rate limit. You cannot buy a plan: give the user upgrade_url (the plan page). Enterprise is by contract and not listed."""
         return await get_session().tiers()
 
     @mcp.tool()
@@ -273,7 +273,7 @@ def build_server(
         )
 
     @mcp.tool()
-    async def query(
+    async def features_query(
         bbox: str | None = None,
         location: str | None = None,
         radius: float | None = None,
@@ -289,13 +289,14 @@ def build_server(
     ) -> dict[str, Any]:
         """
         One GET /v3/osm_features tile (omit limit for the key's max_limit, no cursor). Pass limit to cap the tile. 
-        Known-small windows go direct. City-scale bbox: auto_split. State/country: count,
-        not query (auto_split max 16 tiles). A bbox area / result_too_large 400 is not retried; pass auto_split or shrink.
+        Known-small windows go direct. City-scale bbox: auto_split. State/country: features_count,
+        not features_query (auto_split max 16 tiles). A bbox area / result_too_large 400 is not retried; pass auto_split or shrink.
         auto_split_skip_count (default true, with auto_split) never counts and fetches tiles directly, halving on result_too_large:
         faster for sparse or rare-tag bboxes, but each failed fetch is billed as a full tile, so pass auto_split_skip_count=false
         (count first) in dense areas (Manhattan, Chicago, London, Berlin, Beijing).
         location is numeric lat,lng, not a place name. within is way/<id> or relation/<id>. 
-        Non-points include centroids for local joins.
+        Non-points include centroids for local joins. Stores the result (preview_map, joins).
+        Prefer this over overpass_query for tag + bbox/radius/within searches; use overpass_query only for what tags cannot express.
         """
         return await get_session().query(
             bbox=bbox,
@@ -313,7 +314,23 @@ def build_server(
         )
 
     @mcp.tool()
-    async def count(
+    async def overpass_query(
+        query: Annotated[
+            str,
+            Field(
+                description=(
+                    "Overpass QL whose leading settings include [out:json]. "
+                    "Nodes: [out:json][timeout:25];node[\"amenity\"=\"cafe\"](59.32,18.05,59.34,18.10);out; "
+                    "Ways and relations: the same with out center (out body has no coordinates)."
+                )
+            ),
+        ],
+    ) -> dict[str, Any]:
+        """Run Overpass QL (POST /api/interpreter, a subset of Overpass 0.7.62, current data). Use it only for what features_query tags cannot say: set difference or union of different selections, recursion (> < >> <<, nodes of a way, ways of a relation, members), around a line or a result set, area["name"=...] / is_in, out count or out center. Leading settings must include [out:json] (the default output is XML). out count prints only one totals element: count is that integer total and counts breaks it down (nodes, ways, relations, total). A response that also prints elements keeps count as how many elements came back, and puts the count statement on counts. Nodes have lat/lon on out body. Ways and relations get lon/lat from out center, or from the bounds midpoint on out bb and out geom (the bbox centre, the same point out center prints, not a polygon centroid). out body on a way has member node ids and no coordinates; use out center. Nothing is stored: items are capped, with no geometry or coordinate arrays, so no preview_map or joins. A result over the plan's max_limit is a 400 result_too_large, never cut: narrow the window. Unsupported constructs (foreach, make, convert, out meta, history) are a 400 naming the construct. Billed once per request (see response_headers)."""
+        return await get_session().overpass(query)
+
+    @mcp.tool()
+    async def features_count(
         group_by: str | None = None,
         bbox: str | None = None,
         location: str | None = None,
@@ -363,11 +380,11 @@ def build_server(
             ),
         ] = DEFAULT_LIMIT,
     ) -> dict[str, Any]:
-        """Worldwide counts of one key or key=value tag from taginfo (updated weekly): how often it is used, a page of a key's common values (common_values_total is the full count), and a page of keys and tags used with it (used_with_total is the full count; a row with no value is a key). Free: does not call MapLark and does not spend credits. Not a place or city count; if the user named a place, use count."""
+        """Worldwide counts of one key or key=value tag from taginfo (updated weekly): how often it is used, a page of a key's common values (common_values_total is the full count), and a page of keys and tags used with it (used_with_total is the full count; a row with no value is a key). Free: does not call MapLark and does not spend credits. Not a place or city count; if the user named a place, use features_count."""
         return await taginfo_lookup(query, limit=limit)
 
     @mcp.tool()
-    async def density(
+    async def features_density(
         cell_deg: Annotated[
             float | None,
             Field(
@@ -403,6 +420,20 @@ def build_server(
             limit=limit,
             disable_budget_warning=disable_budget_warning,
             save_as=save_as,
+        )
+
+    # Deprecated names, kept so existing clients keep working. Same function, same schema.
+    # ponytail: drop these once clients have moved to the features_* names.
+    for old, new in (
+        ("query", features_query),
+        ("count", features_count),
+        ("density", features_density),
+    ):
+        doc = (new.__doc__ or "").strip()
+        mcp.add_tool(
+            new,
+            name=old,
+            description=f"Deprecated alias of {new.__name__}. Call {new.__name__}. {doc}",
         )
 
     @mcp.tool()

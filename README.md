@@ -245,7 +245,8 @@ Results come back as summaries (ids, names, OSM tags, lon/lat scalars, `distance
 - Geocode: `geocode`, `geocode_reverse` (`GET /geocode/nominatim/{search,reverse}`)
 - Account: `usage` (`GET /v1/usage`: credits used, reset time, `upgrade_url` for the user to pay; agents cannot buy a plan) and `tiers` (`GET /v1/tiers`: self-serve plans with price, credits, requests per second and the tagged search window, plus the current tier)
 - Routes: `routes_isochrone`, `routes_path`, `routes_optimized_path`
-- Generic OSM: `query`, `count` (histogram / total), `density` (grid bins; `preview_map` the id)
+- Generic OSM: `features_query` (tag filter in one window; stored, so `preview_map` and joins work), `features_count` (histogram / total), `features_density` (grid bins; `preview_map` the id). `query`, `count` and `density` remain as deprecated aliases
+- Overpass: `overpass_query` (`POST /api/interpreter`, leading `[out:json]` required; for set difference, recursion, around a line or set, `out count`. `out count` sets `count` to the integer total. Ways and relations need `out center`, or `out bb` / `out geom`, for a lon/lat. Summary only, not stored. Prefer `features_query` for plain tag searches)
 - Taginfo: `taginfo` (worldwide counts of a key or `key=value`; a page of common values and of keys or tags used with it, with `common_values_total` and `used_with_total`; free, not a MapLark request)
 - Local (no HTTP): `nearest_within`, `pairs_within`, `filter_open`, `point_in_polygon`, `points_in_polygon`
 - Draw / export: `preview_map`, `export_geojson`
@@ -310,7 +311,7 @@ Planner rules: you pick tags, bbox or location+radius, budgets, `openNow`/`asOf`
 | "Cafes on a tour of Gamla Stan" | `places_search`, `filter_open` + `routes_optimized_path` (`loop=true`) |
 | "Suggest a walk to a bar, a restaurant, and a cafe, no particular order" | `routes_optimized_path` with `loop=false` |
 | "Is the office a 20-minute walk from the apartment?" | `routes_isochrone` from A, `point_in_polygon` for B |
-| "Amenity heatmap for Sweden" | `geocode` (bbox), `density` (`amenity`; `disable_budget_warning` if the unit cap 400s), `preview_map` |
+| "Amenity heatmap for Sweden" | `geocode` (bbox), `features_density` (`amenity`; `disable_budget_warning` if the unit cap 400s), `preview_map` |
 | "Show this on a map" | `preview_map(collection_id)` after a search or route |
 
 The same operations exist on `OSMFeaturesClient` when you are not going through an LLM (see [Places and routes](#places-and-routes)).

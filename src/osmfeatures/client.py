@@ -47,6 +47,7 @@ from .models import (
     DensityFeatureCollection,
     OSMFeatureCollection,
 )
+from ._overpass import require_json_output
 from ._pagination import DEFAULT_QUERY_ALL_TIMEOUT_S
 from ._query import (
     QUERY_DOC,
@@ -794,6 +795,37 @@ class OSMFeaturesClient:
             ),
             server_timeout,
         )
+
+    def overpass(self, data: str) -> dict[str, Any]:
+        """Run an Overpass QL query (``POST /api/interpreter``) and return the ``[out:json]`` body.
+
+        The leading settings must include ``[out:json]`` (the default output is XML).
+        ``response_headers`` carries the billed credits (``X-Usage-Credits-Charged``).
+        Same payload as :meth:`AsyncOSMFeaturesClient.overpass_async`.
+        """
+        require_json_output(data)
+
+        def _do() -> requests.Response:
+            return self._session.post(
+                f"{self._base_url}/api/interpreter",
+                data={"data": data},
+                timeout=self._timeout,
+            )
+
+        resp = retry(
+            _do,
+            self._retry.for_non_idempotent(),
+            get_status=lambda r: r.status_code,
+            get_headers=lambda r: dict(r.headers),
+            is_rate_limit_error=is_429_retryable,
+            build_rate_limit_error=build_rate_limit_error,
+        )
+        raise_for_response(resp)
+        body = resp.json()
+        if not isinstance(body, dict):
+            raise ValueError("overpass response was not a JSON object")
+        body["response_headers"] = response_headers_dict(resp.headers)
+        return body  # type: ignore[no-any-return]
 
     def geocode(self, q: str) -> dict[str, Any]:
         """Top hit for a place name (``GET /geocode/nominatim/search``).

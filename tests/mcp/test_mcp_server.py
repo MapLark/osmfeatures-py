@@ -26,10 +26,11 @@ _EXPECTED_TOOLS = frozenset(
         "routes_isochrone",
         "routes_path",
         "routes_optimized_path",
-        "query",
-        "count",
+        "features_query",
+        "overpass_query",
+        "features_count",
         "taginfo",
-        "density",
+        "features_density",
         "nearest_within",
         "pairs_within",
         "filter_open",
@@ -43,6 +44,9 @@ _EXPECTED_TOOLS = frozenset(
         "tiers",
     }
 )
+
+_DEPRECATED_ALIASES = frozenset({"query", "count", "density"})
+_ALIAS_DOC_BITS = {"query": "auto_split", "count": "scalar total", "density": "heatmap"}
 
 SQUARE = {
     "type": "Polygon",
@@ -89,6 +93,7 @@ class FakeClient:
         self.path: dict | None = None
         self.optimized: dict | None = None
         self.query_result: dict | None = None
+        self.overpass_result: dict | None = None
         self.count_result: dict | None = None
         self.density_result: dict | None = None
         self.geocode_result: dict | None = None
@@ -121,6 +126,10 @@ class FakeClient:
     def query(self, **kwargs):
         self.calls.append(("query", kwargs))
         return self.query_result
+
+    def overpass(self, data):
+        self.calls.append(("overpass", {"data": data}))
+        return self.overpass_result
 
     def count(self, **kwargs):
         self.calls.append(("count", kwargs))
@@ -235,7 +244,7 @@ async def test_build_server_wires_instructions_and_tools():
     assert 'said "me"' in mcp.instructions
     assert "stop and ask" in mcp.instructions
     assert 'Do not geocode "me"' in mcp.instructions
-    assert "count, not query" in mcp.instructions
+    assert "count, not features_query" in mcp.instructions
     assert "Choose a tool:" in mcp.instructions
     assert "n(n-1)/2" in mcp.instructions
     assert "pass disable_budget_warning=true" in mcp.instructions
@@ -250,20 +259,24 @@ async def test_build_server_wires_instructions_and_tools():
     assert f"over {MAX_COMPARISONS} comparisons" in mcp.instructions
     tools = await mcp.list_tools()
     names = {tool.name for tool in tools}
-    assert names == _EXPECTED_TOOLS
+    assert names == _EXPECTED_TOOLS | _DEPRECATED_ALIASES
     assert "query_all" not in names
-    query = next(t for t in tools if t.name == "query")
+    query = next(t for t in tools if t.name == "features_query")
     assert "v3/osm_features" in (query.description or "")
     assert "no cursor" in (query.description or "").lower()
     assert "limit" in query.inputSchema["properties"]
     assert "auto_split" in query.inputSchema["properties"]
-    count = next(t for t in tools if t.name == "count")
+    count = next(t for t in tools if t.name == "features_count")
     assert "scalar total" in (count.description or "")
     assert "tags amenity" in (count.description or "").lower()
     assert "group_by" not in count.inputSchema.get("required", [])
     assert "group_by" in count.inputSchema["properties"]
     assert "bbox" in count.inputSchema["properties"]
-    density = next(t for t in tools if t.name == "density")
+    density = next(t for t in tools if t.name == "features_density")
+    for old in _DEPRECATED_ALIASES:
+        alias = next(t for t in tools if t.name == old)
+        assert f"Deprecated alias of features_{old}" in (alias.description or "")
+        assert _ALIAS_DOC_BITS[old] in (alias.description or "")
     assert "preview_map" in (density.description or "")
     assert "heatmap" in (density.description or "")
     assert "positive tags filter" in (density.description or "").lower()
@@ -279,10 +292,10 @@ async def test_build_server_wires_instructions_and_tools():
     assert "cell_deg" not in density.inputSchema.get("required", [])
     assert "result_too_large" in mcp.instructions
     assert "gather all features present in database" not in mcp.instructions
-    assert "Scale (query and places_search)" in mcp.instructions
+    assert "Scale (features_query and places_search)" in mcp.instructions
     assert "auto_split" in mcp.instructions
     assert "Known-small windows" in mcp.instructions
-    assert "count, not query" in mcp.instructions
+    assert "count, not features_query" in mcp.instructions
     assert "16 tiles" in mcp.instructions
     assert "too many bbox tiles" in mcp.instructions
     assert "too dense" in mcp.instructions
@@ -757,12 +770,17 @@ async def test_call_tool_count(stack):
     }
     out = await _call(
         mcp,
-        "count",
+        "features_count",
         group_by="amenity",
         bbox="17.8,59.2,18.2,59.4",
         tags=["amenity=pub"],
     )
     assert out["total"] == 412
+    # the deprecated name still works
+    old = await _call(
+        mcp, "count", group_by="amenity", bbox="17.8,59.2,18.2,59.4", tags=["amenity=pub"]
+    )
+    assert old["total"] == 412
     assert out["groups"] == [{"value": "pub", "count": 412}]
     assert "collection_id" not in out
     assert client.calls[-1][0] == "count"
@@ -786,7 +804,7 @@ async def test_call_tool_density(stack):
     }
     out = await _call(
         mcp,
-        "density",
+        "features_density",
         bbox="18.05,59.32,18.10,59.34",
         tags=["place"],
         cell_deg=0.1,
@@ -804,12 +822,100 @@ async def test_call_tool_density(stack):
 
 
 @pytest.mark.asyncio
+async def test_call_tool_overpass(stack):
+    client, mcp = stack
+    assert "features_query vs overpass_query" in mcp.instructions
+    assert "bounds centre" in mcp.instructions
+    client.overpass_result = {
+        "elements": [
+            {
+                "type": "way",
+                "id": 5,
+                "center": {"lat": 59.3, "lon": 18.0},
+                "nodes": [1, 2, 3],
+                "tags": {"name": "Ring"},
+            },
+            {"type": "count", "id": 0, "tags": {"nodes": "0", "ways": "1", "relations": "0", "total": "1"}},
+            None,
+            {"type": "node", "id": 9, "lat": 0.0, "lon": 0.0, "tags": {"amenity": "cafe"}},
+        ],
+        "remark": "runtime error: Query timed out",
+        "response_headers": {"X-Usage-Credits-Charged": "1"},
+    }
+    q = "[out:json][timeout:25];way(1);out center;"
+    out = await _call(mcp, "overpass_query", query=q)
+    assert out["count"] == 2  # the count element is not a feature
+    assert out["counts"] == {"nodes": 0, "ways": 1, "relations": 0, "total": 1}
+    assert out["items"][0] == {"id": "way/5", "name": "Ring", "tags": {}, "lon": 18.0, "lat": 59.3}
+    assert "nodes" not in out["items"][0]
+    assert out["items"][1] == {
+        "id": "node/9",
+        "name": None,
+        "tags": {"amenity": "cafe"},
+        "lon": 0.0,
+        "lat": 0.0,
+    }
+    assert out["remark"] == "runtime error: Query timed out"
+    assert out["response_headers"]["X-Usage-Credits-Charged"] == "1"
+    assert client.calls[-1] == ("overpass", {"data": q})
+
+    client.overpass_result = {
+        "elements": [
+            {
+                "type": "way",
+                "id": 8,
+                "bounds": {"minlat": 59.3, "minlon": 18.0, "maxlat": 59.4, "maxlon": 18.1},
+                "geometry": [{"lat": 59.3, "lon": 18.0}, {"lat": 59.4, "lon": 18.1}],
+                "tags": {"highway": "primary"},
+            }
+        ],
+    }
+    geom = await _call(
+        mcp,
+        "overpass_query",
+        query='[timeout:25][out:json];way["highway"="primary"](59.3,18.0,59.4,18.1);out geom;',
+    )
+    assert geom["count"] == 1
+    assert geom["items"] == [
+        {"id": "way/8", "name": None, "tags": {"highway": "primary"}, "lon": 18.05, "lat": 59.35}
+    ]
+    assert "geometry" not in geom["items"][0]
+
+    client.overpass_result = {
+        "elements": [
+            {"type": "count", "id": 0, "tags": {"nodes": "10", "ways": "20", "relations": "0", "total": "30"}},
+        ],
+    }
+    counted = await _call(mcp, "overpass_query", query="[out:json];node(1);out count;")
+    assert counted["count"] == 30
+    assert counted["counts"] == {"nodes": 10, "ways": 20, "relations": 0, "total": 30}
+    assert counted["items"] == []
+
+    client.overpass_result = {
+        "elements": [{"type": "node", "id": i, "lat": 1.0, "lon": 2.0} for i in range(SUMMARY_ITEM_CAP + 1)],
+    }
+    capped = await _call(mcp, "overpass_query", query="[out:json];node(1);out;")
+    assert capped["count"] == SUMMARY_ITEM_CAP + 1
+    assert len(capped["items"]) == SUMMARY_ITEM_CAP
+    assert capped["items_truncated"] is True
+
+    sent = len(client.calls)
+    with pytest.raises(Exception, match="out:json"):
+        await _call(mcp, "overpass_query", query="way(1);out;")
+    with pytest.raises(Exception, match="out:json"):
+        await _call(mcp, "overpass_query", query='[out:xml];node["note"="[out:json]"];out;')
+    with pytest.raises(Exception, match="out:json"):
+        await _call(mcp, "overpass_query", query="/* [out:json] */\n[out:xml];out;")
+    assert len(client.calls) == sent
+
+
+@pytest.mark.asyncio
 async def test_call_tool_query_and_export(stack, tmp_path, monkeypatch):
     client, mcp = stack
     monkeypatch.setattr("osmfeatures.mcp._mcp_session.tempfile.gettempdir", lambda: str(tmp_path))
     client.query_result = _fc(_feat("way/1", 18.07, 59.32, name="Tantolunden"))
     page = await _call(
-        mcp, "query", bbox="18.05,59.31,18.10,59.33", tags=["leisure=park"], way_shape="polygon"
+        mcp, "features_query", bbox="18.05,59.31,18.10,59.33", tags=["leisure=park"], way_shape="polygon"
     )
     assert page["count"] == 1
     assert client.calls[-1][0] == "query"
@@ -817,7 +923,7 @@ async def test_call_tool_query_and_export(stack, tmp_path, monkeypatch):
     assert client.calls[-1][1]["limit"] is None
     capped = await _call(
         mcp,
-        "query",
+        "features_query",
         bbox="18.05,59.31,18.10,59.33",
         tags=["leisure=park"],
         limit=100,

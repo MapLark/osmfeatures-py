@@ -106,6 +106,33 @@ def _make_client(
     return client
 
 
+async def test_async_overpass_posts_form_and_returns_json():
+    transport = _MockTransport([(200, {"elements": []}, {"X-Usage-Credits-Charged": "1"})])
+    client = _make_client(transport)
+
+    async with client:
+        result = await client.overpass_async("[out:json];node(1);out;")
+
+    req = transport.requests[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/interpreter"
+    assert req.content == b"data=%5Bout%3Ajson%5D%3Bnode%281%29%3Bout%3B"
+    assert result["elements"] == []
+    assert result["response_headers"]["x-usage-credits-charged"] == "1"
+
+
+async def test_async_overpass_rejects_non_json_settings_and_non_object_body():
+    transport = _MockTransport([(200, b"[]")])
+    client = _make_client(transport)
+
+    async with client:
+        with pytest.raises(ValueError, match="out:json"):
+            await client.overpass_async('[out:xml];node["note"="[out:json]"];out;')
+        assert transport.requests == []
+        with pytest.raises(ValueError, match="JSON object"):
+            await client.overpass_async("[out:json];out;")
+
+
 # ---------------------------------------------------------------------------
 # query()
 # ---------------------------------------------------------------------------

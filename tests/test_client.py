@@ -15,6 +15,7 @@ from osmfeatures import (
     OSMFeatureCollection,
 )
 from tests.conftest import (
+    BASE_URL,
     DENSITY_URL,
     FEATURES_V3_URL,
     STATS_URL,
@@ -22,6 +23,42 @@ from tests.conftest import (
     make_feature_collection,
     add_features_response,
 )
+
+
+# ---------------------------------------------------------------------------
+# overpass()
+# ---------------------------------------------------------------------------
+
+
+@rsps.activate
+def test_overpass_posts_form_and_returns_json(client):
+    rsps.add(
+        rsps.POST,
+        f"{BASE_URL}/api/interpreter",
+        json={"elements": []},
+        headers={"X-Usage-Credits-Charged": "1"},
+    )
+
+    result = client.overpass("[out:json];node(1);out;")
+
+    req = rsps.calls[0].request
+    assert req.method == "POST"
+    assert req.headers["Authorization"] == "Bearer sk-test-1234"
+    assert req.body == "data=%5Bout%3Ajson%5D%3Bnode%281%29%3Bout%3B"
+    assert result["elements"] == []
+    assert result["response_headers"]["X-Usage-Credits-Charged"] == "1"
+
+
+@rsps.activate
+def test_overpass_rejects_non_json_settings_and_non_object_body(client):
+    rsps.add(rsps.POST, f"{BASE_URL}/api/interpreter", json=[])
+
+    with pytest.raises(ValueError, match="out:json"):
+        client.overpass('[out:xml];node["note"="[out:json]"];out;')
+    assert len(rsps.calls) == 0
+    with pytest.raises(ValueError, match="JSON object"):
+        client.overpass("[out:json];out;")
+    assert len(rsps.calls) == 1
 
 
 # ---------------------------------------------------------------------------

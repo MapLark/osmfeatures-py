@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .._geo_agent import normalize_travel_mode
+from .._overpass import require_json_output
 from ..geometry import point_in_geometry
 from ..models import DensityFeatureCollection, OSMFeatureCollection
 from ..nearest import MAX_COMPARISONS, nearest_within, pairs_within
@@ -26,6 +27,7 @@ from ._preview import is_density_grid, normalize_save_as, validate_collection_id
 # Planner summaries list at most this many items; ``count`` is still the full total.
 SUMMARY_ITEM_CAP = 40
 _STORE_MAX_COLLECTIONS = 64
+_COUNT_TAG_KEYS = ("nodes", "ways", "relations", "areas", "total")
 _PLAN_KEYS = (
     "label", "prices", "credits_per_month", "geocode_per_month", "overage_usd_per_thousand",
     "overage_eur_per_thousand", "max_limit", "timeout_s", "max_concurrent",
@@ -423,6 +425,56 @@ def _ordered_stop_point_features(
 
 
 _COORDINATE_PROPERTY_KEYS = frozenset({"centroid", "coordinates"})
+
+
+def _overpass_counts(tags: Any) -> dict[str, int] | None:
+    """``out count`` tags (string counts) as ints. ``total`` is required."""
+    if not isinstance(tags, dict) or "total" not in tags:
+        return None
+    out: dict[str, int] = {}
+    for key in _COUNT_TAG_KEYS:
+        if key not in tags:
+            continue
+        try:
+            out[key] = int(tags[key])
+        except (TypeError, ValueError):
+            return None
+    return out if "total" in out else None
+
+
+def _finite_pair(lat: Any, lon: Any) -> tuple[float, float] | None:
+    if lat is None or lon is None:
+        return None
+    try:
+        return float(lon), float(lat)
+    except (TypeError, ValueError):
+        return None
+
+
+def _overpass_lon_lat(el: dict[str, Any]) -> tuple[float, float] | None:
+    """Node lat/lon, then ``out center``, then the ``bounds`` midpoint.
+
+    ``out center`` is the centre of the bounding box (QL wiki), the same point
+    ``out bb`` and ``out geom`` print as ``bounds``. ``out body`` on a way has
+    member ids and no coordinates.
+    """
+    point = _finite_pair(el.get("lat"), el.get("lon"))
+    if point is not None:
+        return point
+    center = el.get("center")
+    if isinstance(center, dict):
+        point = _finite_pair(center.get("lat"), center.get("lon"))
+        if point is not None:
+            return point
+    bounds = el.get("bounds")
+    if not isinstance(bounds, dict):
+        return None
+    try:
+        lat = round((float(bounds["minlat"]) + float(bounds["maxlat"])) / 2, 7)
+        lon = round((float(bounds["minlon"]) + float(bounds["maxlon"])) / 2, 7)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return lon, lat
 
 
 def _slim_tags(tags: dict[str, Any], *, name: Any, drop_hours: bool) -> dict[str, Any]:
@@ -987,6 +1039,57 @@ class GeoAgentSession:
         )
         cid = self._put(payload, save_as=save_as)
         return _summarize_density(cid, payload)
+
+    async def overpass(self, query: str) -> dict[str, Any]:
+        """Overpass QL via ``POST /api/interpreter``. Summary only: not stored, no map preview."""
+        require_json_output(query)
+        payload = await invoke_client(self._client, "overpass", query)
+        if not isinstance(payload, dict):
+            raise ValueError("overpass response was not a JSON object")
+        elements = payload.get("elements") or []
+        if not isinstance(elements, list):
+            raise ValueError("overpass response elements was not a list")
+        counts: list[dict[str, int]] = []
+        real: list[dict[str, Any]] = []
+        for el in elements:
+            if not isinstance(el, dict):
+                continue
+            if el.get("type") == "count":  # `out count;` replaces the set with one totals element
+                parsed = _overpass_counts(el.get("tags"))
+                if parsed is not None:
+                    counts.append(parsed)
+                continue
+            real.append(el)
+        items: list[dict[str, Any]] = []
+        for el in real[:SUMMARY_ITEM_CAP]:
+            tags = el.get("tags") if isinstance(el.get("tags"), dict) else {}
+            name = tags.get("name")
+            item: dict[str, Any] = {
+                "id": f"{el.get('type')}/{el.get('id')}",
+                "name": name,
+                "tags": _slim_tags(tags, name=name, drop_hours=False),
+            }
+            point = _overpass_lon_lat(el)
+            if point is not None:
+                item["lon"], item["lat"] = point
+            items.append(item)
+        # A lone `out count` has no elements: count is tags.total. Several count
+        # statements and no elements: count is the last statement's total.
+        if not real and counts:
+            count = counts[-1]["total"]
+        else:
+            count = len(real)
+        out: dict[str, Any] = {"count": count, "items": items}
+        if len(real) > len(items):
+            out["items_truncated"] = True
+        if len(counts) == 1:
+            out["counts"] = counts[0]
+        elif counts:
+            out["counts"] = counts
+        if payload.get("remark"):
+            out["remark"] = payload["remark"]
+        out.update(_forward_response_headers(payload))
+        return out
 
     def _summarize_query(self, collection_id: str, payload: Any) -> dict[str, Any]:
         feats = _feature_seq(payload)

@@ -270,11 +270,11 @@ async def test_mcp_taginfo_does_not_call_maplark(monkeypatch):
     assert out["used_with_total"] == 40
     assert {request.url.path for request in seen} == set(_KEY_PAYLOADS)
     assert "not spend credits" in INSTRUCTIONS
-    assert "A count inside a named place stays count" in INSTRUCTIONS
+    assert "A count inside a named place stays features_count" in INSTRUCTIONS
     tools = await mcp.list_tools()
     tool = next(item for item in tools if item.name == "taginfo")
     assert "does not spend credits" in (tool.description or "")
-    assert "use count" in (tool.description or "")
+    assert "use features_count" in (tool.description or "")
     assert "common_values_total" in (tool.description or "")
     assert "used_with_total" in (tool.description or "")
     assert "a row with no value is a key" in (tool.description or "")
