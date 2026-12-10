@@ -244,6 +244,7 @@ async def test_build_server_wires_instructions_and_tools():
     assert 'said "me"' in mcp.instructions
     assert "stop and ask" in mcp.instructions
     assert 'Do not geocode "me"' in mcp.instructions
+    assert "geocode_status" not in mcp.instructions
     assert "count, not features_query" in mcp.instructions
     assert "Choose a tool:" in mcp.instructions
     assert "n(n-1)/2" in mcp.instructions
