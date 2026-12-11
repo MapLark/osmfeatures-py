@@ -18,5 +18,6 @@ def test_leading_out_format_reads_header_settings_only():
 
 def test_require_json_output_rejects_anything_but_json():
     require_json_output("[ out : json ];out;")
+    require_json_output("[out:geojson];out;")
     with pytest.raises(ValueError, match="out:json"):
         require_json_output("[out:xml];out;")

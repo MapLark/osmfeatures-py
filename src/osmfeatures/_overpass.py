@@ -12,12 +12,12 @@ import re
 _OUT_KEY = re.compile(r"\[\s*out\s*:\s*([A-Za-z]+)")
 
 _JSON_REQUIRED = (
-    "overpass requires [out:json] in the leading settings, e.g. [out:json][timeout:25];"
+    "overpass requires [out:json] or [out:geojson] in the leading settings, e.g. [out:json][timeout:25];"
 )
 
 
 def leading_out_format(query: str) -> str | None:
-    """Last leading ``[out:...]`` value (``json``, ``xml``, ``csv``), or None."""
+    """Last leading ``[out:...]`` value (``json``, ``geojson``, ``xml``, ``csv``), or None."""
     text = query or ""
     i = 0
     n = len(text)
@@ -45,8 +45,8 @@ def leading_out_format(query: str) -> str | None:
 
 
 def require_json_output(query: str) -> None:
-    """Raise when the leading settings do not select JSON."""
-    if leading_out_format(query) != "json":
+    """Raise unless the leading settings select JSON: ``json``, or MapLark's ``geojson`` (a FeatureCollection)."""
+    if leading_out_format(query) not in ("json", "geojson"):
         raise ValueError(_JSON_REQUIRED)
 
 

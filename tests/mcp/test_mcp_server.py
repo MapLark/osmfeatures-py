@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+from mcp.types import CallToolResult, ClientCapabilities
+
+import json
+
+from typing import Any, Iterator
 
 import pytest
 
@@ -37,7 +44,9 @@ _EXPECTED_TOOLS = frozenset(
         "point_in_polygon",
         "points_in_polygon",
         "preview_map",
+        "preview_geojson",
         "export_geojson",
+        "read_collection",
         "geocode",
         "geocode_reverse",
         "usage",
@@ -168,7 +177,11 @@ class FakeClient:
 
 
 class _FakePreview:
+    def __init__(self) -> None:
+        self.open_browser: bool | None = None
+
     def open(self, collection_ids: str | list[str], *, open_browser: bool = True) -> dict:
+        self.open_browser = open_browser
         ids = list(collection_ids) if not isinstance(collection_ids, str) else [collection_ids]
         path = ",".join(ids)
         return {
@@ -178,16 +191,185 @@ class _FakePreview:
         }
 
 
-async def _call(mcp, name: str, **arguments: Any) -> dict[str, Any]:
-    """Invoke a FastMCP tool the way a planner would and unwrap the payload."""
+@contextmanager
+def _apps_client(*, enabled: bool = True) -> Iterator[None]:
+    """Pretend the MCP client did (or did not) advertise the UI extension."""
+    from mcp.server.lowlevel.server import request_ctx
+    from mcp.shared.context import RequestContext
+
+    caps = ClientCapabilities.model_validate(
+        {"extensions": {"io.modelcontextprotocol/ui": {}}} if enabled else {}
+    )
+    session = SimpleNamespace(client_params=SimpleNamespace(capabilities=caps))
+    token = request_ctx.set(RequestContext(0, None, session, None))
+    try:
+        yield
+    finally:
+        request_ctx.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_preview_map_is_an_mcp_app(stack):
+    client, mcp = stack
+    client.query_result = {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "id": "node/1", "properties": {"tags": {}},
+             "geometry": {"type": "Point", "coordinates": [18.0, 59.3]}}
+        ],
+    }
+    tool = next(t for t in await mcp.list_tools() if t.name == "preview_map")
+    assert tool.meta["ui"]["resourceUri"] == "ui://maplark/map.html"
+    [view] = await mcp.read_resource("ui://maplark/map.html")
+    assert view.mime_type == "text/html;profile=mcp-app"
+    assert "tiles.openfreemap.org" in view.meta["ui"]["csp"]["connectDomains"][0]
+    assert "http://127.0.0.1:*" in view.meta["ui"]["csp"]["connectDomains"]
+    assert "blob:" in view.meta["ui"]["csp"]["resourceDomains"]
+    assert "ui/initialize" in view.content
+    assert 'fetch(COLLECTION_ID + ".geojson")' not in view.content
+    assert "preview_geojson" in view.content
+    assert "tools/call" in view.content
+    assert "fitTo" in view.content
+    queried = await _call(mcp, "features_query", bbox="18.0,59.3,18.1,59.4", tags=["amenity"])
+    with _apps_client():
+        result = await mcp.call_tool(
+            "preview_map", {"collection_ids": [queried["collection_id"]], "open_browser": True}
+        )
+    assert json.loads(result.content[0].text) == result.structuredContent
+    assert_no_coordinate_arrays(result.structuredContent)
+    assert result.meta["maplark/geojson"]["type"] == "FeatureCollection"
+    assert result.meta["maplark/geojson"]["features"][0]["geometry"]["coordinates"] == [18.0, 59.3]
+    assert mcp._test_preview.open_browser is False  # type: ignore[attr-defined]
+    tool_geo = next(t for t in await mcp.list_tools() if t.name == "preview_geojson")
+    assert tool_geo.meta["ui"]["visibility"] == ["app"]
+    geo = await mcp.call_tool("preview_geojson", {"collection_ids": [queried["collection_id"]]})
+    payload = geo[1] if isinstance(geo, tuple) else geo.structuredContent
+    assert payload["type"] == "FeatureCollection"
+    assert payload["features"][0]["geometry"]["coordinates"] == [18.0, 59.3]
+
+
+def test_renders_apps_reads_the_ui_extension():
+    from osmfeatures.mcp.mcp_server import _renders_apps
+
+    caps = ClientCapabilities.model_validate(
+        {"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}}
+    )
+    ctx = SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(capabilities=caps)))
+    assert _renders_apps(ctx) is True
+    plain = ClientCapabilities.model_validate({})
+    other = SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(capabilities=plain)))
+    assert _renders_apps(other) is False
+    assert _renders_apps(SimpleNamespace(session=SimpleNamespace())) is False
+
+
+@pytest.mark.asyncio
+async def test_preview_map_omits_geometry_without_the_ui_extension(stack):
+    client, mcp = stack
+    client.query_result = {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "id": "node/1", "properties": {"tags": {}},
+             "geometry": {"type": "Point", "coordinates": [18.0, 59.3]}}
+        ],
+    }
+    queried = await _call(mcp, "features_query", bbox="18.0,59.3,18.1,59.4", tags=["amenity"])
+    result = await mcp.call_tool(
+        "preview_map", {"collection_ids": [queried["collection_id"]], "open_browser": True}
+    )
+    assert result.meta is None
+    assert "coordinates" not in result.content[0].text
+    assert mcp._test_preview.open_browser is True  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_preview_geojson_pages_and_refuses_an_oversized_feature(stack, monkeypatch):
+    client, mcp = stack
+    client.query_result = {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "id": "node/1", "properties": {"tags": {"name": "A"}},
+             "geometry": {"type": "Point", "coordinates": [18.0, 59.3]}},
+            {"type": "Feature", "id": "node/2", "properties": {"tags": {"name": "B"}},
+             "geometry": {"type": "Point", "coordinates": [18.1, 59.4]}},
+        ],
+    }
+    queried = await _call(mcp, "features_query", bbox="18.0,59.3,18.1,59.4", tags=["amenity"])
+    cid = queried["collection_id"]
+    full = await mcp.call_tool("preview_geojson", {"collection_ids": [cid]})
+    both = full[1] if isinstance(full, tuple) else full.structuredContent
+    assert [item["id"] for item in both["features"]] == ["node/1", "node/2"]
+    one_page = {"type": "FeatureCollection", "features": [both["features"][0]]}
+    monkeypatch.setattr(
+        "osmfeatures.mcp.mcp_server.APP_MAX_GEOJSON_CHARS",
+        len(json.dumps(one_page)),
+    )
+    first = await mcp.call_tool("preview_geojson", {"collection_ids": [cid]})
+    page = first[1] if isinstance(first, tuple) else first.structuredContent
+    assert page["features"]
+    assert page["next_offset"] == 1
+    assert "too_large" not in page
+    rest = await mcp.call_tool("preview_geojson", {"collection_ids": [cid], "offset": page["next_offset"]})
+    more = rest[1] if isinstance(rest, tuple) else rest.structuredContent
+    assert [item["id"] for item in more["features"]] == ["node/2"]
+    assert "next_offset" not in more
+
+    monkeypatch.setattr("osmfeatures.mcp.mcp_server.APP_MAX_GEOJSON_CHARS", 32)
+    huge = await mcp.call_tool("preview_geojson", {"collection_ids": [cid]})
+    blocked = huge[1] if isinstance(huge, tuple) else huge.structuredContent
+    assert blocked["too_large"] is True
+    assert blocked["features"] == []
+    assert blocked["preview_url"].endswith("/preview/" + cid)
+    assert "coordinates" not in json.dumps(blocked)
+
+
+async def _text(mcp, name: str, **arguments: Any) -> str:
+    """Call a tool that answers in plain text."""
     result = await mcp.call_tool(name, arguments)
-    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
+    if isinstance(result, CallToolResult):
+        return result.structuredContent["result"]
+    return result[1]["result"]
+
+
+def _tool_payload(result: Any) -> dict[str, Any]:
+    if isinstance(result, CallToolResult):
+        payload = result.structuredContent
+    elif isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
         payload = result[1]
     elif isinstance(result, dict):
         payload = result
     else:
         raise AssertionError(f"unexpected call_tool result: {type(result)!r}")
+    if not isinstance(payload, dict):
+        raise AssertionError(f"unexpected tool payload: {type(payload)!r}")
+    return payload
+
+
+def _tool_text(result: Any) -> str:
+    if isinstance(result, CallToolResult):
+        blocks = result.content
+    elif isinstance(result, tuple) and result and isinstance(result[0], list):
+        blocks = result[0]
+    else:
+        return ""
+    return "".join(getattr(block, "text", "") or "" for block in blocks)
+
+
+def _assert_preview_map(result: Any, payload: dict[str, Any]) -> None:
+    """preview_map's planner result is a URL. Geometry stays in _meta and preview_geojson."""
+    text = _tool_text(result)
+    assert text and "coordinates" not in text
+    assert "geojson" not in payload
     assert_no_coordinate_arrays(payload)
+
+
+async def _call(mcp, name: str, **arguments: Any) -> dict[str, Any]:
+    """Invoke a FastMCP tool the way a planner would and unwrap the payload."""
+    result = await mcp.call_tool(name, arguments)
+    payload = _tool_payload(result)
+    if name == "preview_map":
+        _assert_preview_map(result, payload)
+    else:
+        assert_no_coordinate_arrays(payload)
     return payload
 
 
@@ -195,7 +377,9 @@ async def _call(mcp, name: str, **arguments: Any) -> dict[str, Any]:
 def stack():
     client = FakeClient()
     session = GeoAgentSession(client)
-    mcp = build_server(lambda: session, preview=_FakePreview())
+    preview = _FakePreview()
+    mcp = build_server(lambda: session, preview=preview)
+    mcp._test_preview = preview  # type: ignore[attr-defined]
     return client, mcp
 
 
@@ -226,6 +410,10 @@ async def test_build_server_wires_instructions_and_tools():
     assert "length_m" in mcp.instructions
     assert "Do not turn a geocode bbox into an area" in mcp.instructions
     assert "Include an OSM id column" in mcp.instructions
+    assert "item.website" in mcp.instructions
+    assert "Website when any shown item has item.website" in mcp.instructions
+    assert "free text in the Website column" in mcp.instructions
+    assert "unless the user asked for websites" not in mcp.instructions
     assert "https://www.openstreetmap.org/" in mcp.instructions
     assert "tags.cuisine" in mcp.instructions
     assert "travel_mode is WALK" in mcp.instructions
@@ -746,7 +934,7 @@ async def test_call_tool_routes_containment_and_preview(stack):
     preview = await _call(mcp, "preview_map", collection_ids=[iso["collection_id"]], open_browser=False)
     assert preview["preview_url"].endswith("/preview/" + iso["collection_id"])
     assert preview["collection_ids"] == [iso["collection_id"]]
-    assert "coordinates" not in preview
+    assert "geojson" not in preview
     latest = await _call(mcp, "preview_map", open_browser=False)
     assert latest["collection_ids"] == [opt["collection_id"]]
     overlay = await _call(
@@ -818,6 +1006,7 @@ async def test_call_tool_density(stack):
         mcp, "preview_map", collection_ids=[out["collection_id"]], open_browser=False
     )
     assert preview["collection_ids"] == [out["collection_id"]]
+    assert "geojson" not in preview
     assert client.calls[0][0] == "density"
     assert client.calls[0][1]["cell_deg"] == 0.1
 
@@ -826,7 +1015,7 @@ async def test_call_tool_density(stack):
 async def test_call_tool_overpass(stack):
     client, mcp = stack
     assert "features_query vs overpass_query" in mcp.instructions
-    assert "bounds centre" in mcp.instructions
+    assert "max_chars" in mcp.instructions
     client.overpass_result = {
         "elements": [
             {
@@ -838,69 +1027,66 @@ async def test_call_tool_overpass(stack):
             },
             {"type": "count", "id": 0, "tags": {"nodes": "0", "ways": "1", "relations": "0", "total": "1"}},
             None,
-            {"type": "node", "id": 9, "lat": 0.0, "lon": 0.0, "tags": {"amenity": "cafe"}},
+            {
+                "type": "node",
+                "id": 9,
+                "lat": 0.0,
+                "lon": 0.0,
+                "tags": {
+                    "amenity": "cafe",
+                    "contact:website": "https://cafe.example",
+                    "contact:facebook": "https://fb.example/cafe",
+                },
+            },
         ],
         "remark": "runtime error: Query timed out",
         "response_headers": {"X-Usage-Credits-Charged": "1"},
     }
     q = "[out:json][timeout:25];way(1);out center;"
-    out = await _call(mcp, "overpass_query", query=q)
-    assert out["count"] == 2  # the count element is not a feature
-    assert out["counts"] == {"nodes": 0, "ways": 1, "relations": 0, "total": 1}
-    assert out["items"][0] == {"id": "way/5", "name": "Ring", "tags": {}, "lon": 18.0, "lat": 59.3}
-    assert "nodes" not in out["items"][0]
-    assert out["items"][1] == {
-        "id": "node/9",
-        "name": None,
-        "tags": {"amenity": "cafe"},
-        "lon": 0.0,
-        "lat": 0.0,
-    }
-    assert out["remark"] == "runtime error: Query timed out"
-    assert out["response_headers"]["X-Usage-Credits-Charged"] == "1"
+    out = await _text(mcp, "overpass_query", query=q)
+    head, odbl, remark, headers, *rows = out.split("\n")
+    assert head == "3 elements (1 way, 1 count, 1 node)."
+    assert "ODbL" in odbl and remark == "remark: runtime error: Query timed out"
+    assert headers == "X-Usage-Credits-Charged: 1"
+    assert [json.loads(r)["id"] for r in rows] == [5, 0, 9]
     assert client.calls[-1] == ("overpass", {"data": q})
 
     client.overpass_result = {
-        "elements": [
-            {
-                "type": "way",
-                "id": 8,
-                "bounds": {"minlat": 59.3, "minlon": 18.0, "maxlat": 59.4, "maxlon": 18.1},
-                "geometry": [{"lat": 59.3, "lon": 18.0}, {"lat": 59.4, "lon": 18.1}],
-                "tags": {"highway": "primary"},
-            }
-        ],
+        "elements": [{"type": "node", "id": i, "lat": 1.0, "lon": 2.0} for i in range(3)],
+        "osm3s": {"timestamp_osm_base": "2026-01-01T00:00:00Z"},
     }
-    geom = await _call(
-        mcp,
-        "overpass_query",
-        query='[timeout:25][out:json];way["highway"="primary"](59.3,18.0,59.4,18.1);out geom;',
+    q = "[out:json];node(1);out;"
+    one = await _text(mcp, "overpass_query", query=q, max_chars=60)
+    assert one.startswith(
+        "3 elements (3 node), data as of 2026-01-01T00:00:00Z. Showing 1 from offset 0; next offset=1."
     )
-    assert geom["count"] == 1
-    assert geom["items"] == [
-        {"id": "way/8", "name": None, "tags": {"highway": "primary"}, "lon": 18.05, "lat": 59.35}
-    ]
-    assert "geometry" not in geom["items"][0]
-
+    sent = len(client.calls)
+    last = await _text(mcp, "overpass_query", query=q, offset=2)
+    assert "no credits" in last and len(client.calls) == sent
+    await _text(mcp, "overpass_query", query=q + " ", offset=2)  # other query runs
+    assert len(client.calls) == sent + 1
+    assert "Showing 1 from offset 2." in last and json.loads(last.split("\n")[-1])["id"] == 2
     client.overpass_result = {
-        "elements": [
-            {"type": "count", "id": 0, "tags": {"nodes": "10", "ways": "20", "relations": "0", "total": "30"}},
-        ],
+        "elements": [{"type": "way", "id": 1, "bounds": {}, "geometry": [{"lat": 1.0, "lon": 2.0}]}]
     }
-    counted = await _call(mcp, "overpass_query", query="[out:json];node(1);out count;")
-    assert counted["count"] == 30
-    assert counted["counts"] == {"nodes": 10, "ways": 20, "relations": 0, "total": 30}
-    assert counted["items"] == []
-
+    slim = await _text(mcp, "overpass_query", query="[out:json];way(1);out geom;")
+    assert "geometry omitted" in slim and '"geometry":' not in slim and '"bounds"' in slim
+    sent = len(client.calls)
+    full = await _text(mcp, "overpass_query", query="[out:json];way(1);out geom;", geometry=True)
+    assert '"geometry":' in full and len(client.calls) == sent
     client.overpass_result = {
-        "elements": [{"type": "node", "id": i, "lat": 1.0, "lon": 2.0} for i in range(SUMMARY_ITEM_CAP + 1)],
+        "elements": [{"type": "node", "id": i, "lat": 1.0, "lon": 2.0} for i in range(3)]
     }
-    capped = await _call(mcp, "overpass_query", query="[out:json];node(1);out;")
-    assert capped["count"] == SUMMARY_ITEM_CAP + 1
-    assert len(capped["items"]) == SUMMARY_ITEM_CAP
-    assert capped["items_truncated"] is True
+    await _text(mcp, "overpass_query", query=q)
+    tiny = await _text(mcp, "overpass_query", query=q, max_chars=10)
+    assert json.loads(tiny.split("\n")[-1])["omitted_chars"] > 10
+    with pytest.raises(Exception, match="max_chars"):
+        await _text(mcp, "overpass_query", query=q, max_chars=200_001)
 
     sent = len(client.calls)
+    with pytest.raises(Exception, match="save_as"):
+        await _call(mcp, "overpass_query", query=q, save_as="ring")
+    assert len(client.calls) == sent
     with pytest.raises(Exception, match="out:json"):
         await _call(mcp, "overpass_query", query="way(1);out;")
     with pytest.raises(Exception, match="out:json"):
@@ -908,6 +1094,26 @@ async def test_call_tool_overpass(stack):
     with pytest.raises(Exception, match="out:json"):
         await _call(mcp, "overpass_query", query="/* [out:json] */\n[out:xml];out;")
     assert len(client.calls) == sent
+
+    client.overpass_result = {
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature", "id": "way/5",
+            "geometry": {"type": "LineString", "coordinates": [[18.0, 59.3], [18.1, 59.4]]},
+            "properties": {"tags": {"name": "Ring", "highway": "path"}, "length_m": 12.5},
+        }],
+        "response_headers": {"X-Usage-Credits-Charged": "1"},
+    }
+    q = "[out:geojson];way(5);out;"
+    summary = await _call(mcp, "overpass_query", query=q, save_as="ring")
+    assert summary["collection_id"] == "ring" and summary["count"] == 1
+    assert summary["items"][0]["name"] == "Ring" and summary["items"][0]["length_m"] == 12.5
+    assert "coordinates" not in json.dumps(summary)
+    preview = await _call(mcp, "preview_map", collection_ids=["ring"])
+    assert preview["collection_ids"] == ["ring"]
+    assert "geojson" not in preview
+    with pytest.raises(Exception, match="read_collection"):
+        await _call(mcp, "overpass_query", query=q, offset=1)
 
 
 @pytest.mark.asyncio

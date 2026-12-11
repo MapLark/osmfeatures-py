@@ -1296,8 +1296,41 @@ def test_place_item_drops_duplicate_fields() -> None:
     assert item["name"] == "Drop Coffee"
     assert item["openNow"] is True
     assert "osm_id" not in item
-    assert item["tags"] == {"cuisine": "coffee_shop", "website": "https://drop.example"}
+    assert item["website"] == "https://drop.example"
+    assert item["tags"] == {"cuisine": "coffee_shop"}
     assert feat["properties"]["tags"]["name"] == "Drop Coffee"  # source untouched
+
+
+def test_place_item_promotes_contact_website_and_keeps_a_different_one() -> None:
+    def feat(tags):
+        return {
+            "type": "Feature",
+            "id": "node/9",
+            "geometry": {"type": "Point", "coordinates": [18.075, 59.316]},
+            "properties": {"tags": tags},
+        }
+
+    contact = _place_item(
+        feat({"contact:website": "  https://cafe.example  ", "contact:facebook": "https://fb.example"})
+    )
+    assert contact["website"] == "https://cafe.example"
+    assert contact["tags"] == {"contact:facebook": "https://fb.example"}
+
+    both = _place_item(
+        feat({"website": "https://official.example", "contact:website": "https://other.example"})
+    )
+    assert both["website"] == "https://official.example"
+    assert both["tags"] == {"contact:website": "https://other.example"}
+
+    blank = _place_item(feat({"website": "  ", "amenity": "cafe"}))
+    assert "website" not in blank
+    assert blank["tags"]["website"] == "  "
+    script = _place_item(feat({"website": "javascript:alert(1)", "amenity": "cafe"}))
+    assert "website" not in script
+    assert script["tags"]["website"] == "javascript:alert(1)"
+    bare = _place_item(feat({"website": "cafe.example/menu"}))
+    assert bare["website"] == "https://cafe.example/menu"
+    assert "website" not in bare["tags"]
 
 
 def test_place_item_keeps_hours_without_open_now_and_distinct_osm_id() -> None:
@@ -1358,3 +1391,180 @@ def test_place_item_drops_numeric_osm_id_matching_id_suffix() -> None:
     assert "osm_id" not in _place_item(feat)
     feat["properties"]["osm_id"] = 10
     assert _place_item(feat)["osm_id"] == 10
+
+
+def test_overpass_page_keeps_tags_when_vertices_exceed_max_chars():
+    from osmfeatures.mcp._mcp_session import _overpass_page
+
+    vertices = [{"lat": 59.1, "lon": 18.1}] * 40
+    payload = {
+        "elements": [{
+            "type": "relation",
+            "id": 7,
+            "tags": {"name": "Boundary"},
+            "bounds": {"minlat": 59.0, "minlon": 18.0, "maxlat": 59.2, "maxlon": 18.2},
+            "members": [
+                {"type": "way", "ref": 9, "role": "outer", "geometry": vertices},
+                "not-a-dict",
+            ],
+        }]
+    }
+    slim = _overpass_page(payload, 0, 500)
+    row = json.loads(slim.split("\n")[-1])
+    assert row["tags"]["name"] == "Boundary"
+    assert row["bounds"]["minlat"] == 59.0
+    assert row["members"][0] == {"type": "way", "ref": 9, "role": "outer"}
+    assert row["members"][1] == "not-a-dict"
+    assert "geometry" not in row
+    assert "geometry omitted" in slim
+    assert "vertex list exceeds" not in slim
+
+    asked = _overpass_page(payload, 0, 500, geometry=True)
+    row = json.loads(asked.split("\n")[-1])
+    assert row["tags"]["name"] == "Boundary"
+    assert row["members"][0] == {"type": "way", "ref": 9, "role": "outer"}
+    assert "vertex list exceeds max_chars" in asked
+
+    full = _overpass_page(payload, 0, 20_000, geometry=True)
+    row = json.loads(full.split("\n")[-1])
+    assert row["members"][0]["geometry"][0] == {"lat": 59.1, "lon": 18.1}
+    assert "vertex list exceeds" not in full
+
+    huge = {
+        "elements": [{
+            "type": "way",
+            "id": 1,
+            "tags": {"name": "x" * 80},
+            "geometry": [{"lat": 59.1, "lon": 18.1}] * 30,
+        }]
+    }
+    stubbed = _overpass_page(huge, 0, 80, geometry=True)
+    reduced = json.loads(stubbed.split("\n")[-1])
+    assert reduced == {"type": "way", "id": 1, "omitted_chars": reduced["omitted_chars"]}
+    assert "tags" not in reduced
+    assert "reduced to type, id, and omitted_chars" in stubbed
+    assert "vertex list exceeds" not in stubbed
+
+
+@pytest.mark.asyncio
+async def test_overpass_offset_stays_free_after_a_store(monkeypatch):
+    from osmfeatures.mcp import _mcp_session
+
+    monkeypatch.setattr(_mcp_session, "_STORE_MAX_FEATURES", 3)
+
+    class Client:
+        def __init__(self) -> None:
+            self.n = 0
+
+        def overpass(self, data: str) -> dict:
+            self.n += 1
+            return {"elements": [{"type": "node", "id": i, "lat": 1.0, "lon": 2.0} for i in range(4)]}
+
+    client = Client()
+    session = _mcp_session.GeoAgentSession(client=client)
+    query = "[out:json];node(1);out;"
+    await session.overpass(query, max_chars=80)
+    session._put({"type": "FeatureCollection", "features": [{}] * 2}, save_as="a")
+    session._put({"type": "FeatureCollection", "features": [{}] * 2}, save_as="b")
+    assert list(session._store) == ["b"]
+    page = await session.overpass(query, offset=3, max_chars=80)
+    assert client.n == 1
+    assert "no credits" in page
+    assert json.loads(page.split("\n")[-1])["id"] == 3
+    with pytest.raises(ValueError, match="save_as"):
+        await session.overpass(query, save_as="ring")
+    assert client.n == 1
+    # geometry=true at offset 0 re-reads the stored body.
+    again = await session.overpass(query, geometry=True, max_chars=80)
+    assert client.n == 1
+    assert "no credits" in again
+
+
+@pytest.mark.asyncio
+async def test_overpass_drops_vertices_over_the_store_cap(monkeypatch):
+    from osmfeatures.mcp import _mcp_session
+
+    monkeypatch.setattr(_mcp_session, "_STORE_MAX_FEATURES", 3)
+
+    class Client:
+        def __init__(self) -> None:
+            self.n = 0
+
+        def overpass(self, data: str) -> dict:
+            self.n += 1
+            return {
+                "elements": [{
+                    "type": "way",
+                    "id": 1,
+                    "tags": {"name": "Ring"},
+                    "geometry": [{"lat": 1.0, "lon": 2.0}] * 5,
+                }]
+            }
+
+    client = Client()
+    session = _mcp_session.GeoAgentSession(client=client)
+    query = "[out:json];way(1);out geom;"
+    page = await session.overpass(query)
+    assert client.n == 1
+    assert "session store" in page
+    assert '"geometry"' not in page
+    assert json.loads(page.split("\n")[-1])["tags"]["name"] == "Ring"
+    again = await session.overpass(query, geometry=True)
+    assert client.n == 1
+    assert "session store" in again
+    assert '"geometry"' not in again
+
+
+def test_store_counts_route_vertices(monkeypatch):
+    from osmfeatures.mcp import _mcp_session
+
+    monkeypatch.setattr(_mcp_session, "_STORE_MAX_FEATURES", 5)
+    session = _mcp_session.GeoAgentSession(client=None)
+    line = {"type": "LineString", "coordinates": [[0.0, 0.0]] * 6}
+    session._put({"status": "ok", "geometry": line}, save_as="route_a")
+    assert list(session._store) == ["route_a"]
+    session._put(
+        {"status": "ok", "geometry": {"type": "LineString", "coordinates": [[1.0, 1.0]] * 6}},
+        save_as="route_b",
+    )
+    assert list(session._store) == ["route_b"]
+
+
+def test_store_feature_cap(monkeypatch):
+    from osmfeatures.mcp import _mcp_session
+
+    monkeypatch.setattr(_mcp_session, "_STORE_MAX_FEATURES", 3)
+    session = _mcp_session.GeoAgentSession(client=None)
+
+    def fc(n):
+        return {"type": "FeatureCollection", "features": [{}] * n}
+
+    session._put(fc(2), save_as="a")
+    session._put(fc(1), save_as="b")
+    session._put(fc(1), save_as="c")
+    assert list(session._store) == ["b", "c"]
+    session._put(fc(9), save_as="big")
+    assert list(session._store) == ["big"]
+
+
+def test_read_collection_pages():
+    from osmfeatures.mcp._mcp_session import GeoAgentSession
+
+    session = GeoAgentSession(client=None)
+    features = [
+        {"type": "Feature", "id": f"node/{i}", "properties": {"tags": {"amenity": "cafe", "x": "y"}},
+         "geometry": {"type": "Point", "coordinates": [0, 0]}}
+        for i in range(2)
+    ]
+    cid = session._put({"type": "FeatureCollection", "features": features})
+    page = session.read_collection(cid, limit=1, tags=["amenity"])
+    assert page["count"] == 2 and page["next_offset"] == 1
+    rest = session.read_collection(offset=1, tags=["amenity"])
+    assert rest["items"][0]["id"] == "node/1" and rest["items"][0]["tags"] == {"amenity": "cafe"}
+    assert "next_offset" not in rest
+    pair = {"feature": features[0], "nearest": features[1], "distance_m": 0.0}
+    session._put({"type": "PairList", "pairs": [pair]})
+    joined = session.read_collection(tags=["amenity"])
+    assert joined["items"][0]["nearest_id"] == "node/1"
+    assert joined["items"][0]["tags"] == {"amenity": "cafe"}
+    assert joined["items"][0]["nearest_tags"] == {"amenity": "cafe"}

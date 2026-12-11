@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <title>MapLark</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="referrer" content="no-referrer"/>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"/>
+</head>
+<body>
+  <div id="bar" style="color:#1a1a1a;background:#fff;-webkit-text-fill-color:#1a1a1a;color-scheme:light">
+    <div id="bar-title" style="color:#1a1a1a;-webkit-text-fill-color:#1a1a1a">MapLark</div>
+    <div id="heat-controls" hidden>
+      <label class="heat-row">
+        <span>Intensity</span>
+        <input id="heat-intensity" type="range" min="0" max="100" value="76"/>
+        <output id="heat-intensity-val" for="heat-intensity">0.80</output>
+      </label>
+      <label class="heat-row">
+        <span>Radius</span>
+        <input id="heat-radius" type="range" min="1" max="120" value="28"/>
+        <output id="heat-radius-val" for="heat-radius">28</output>
+      </label>
+      <label class="heat-row">
+        <span>Opacity</span>
+        <input id="heat-opacity" type="range" min="0" max="100" value="88"/>
+        <output id="heat-opacity-val" for="heat-opacity">0.88</output>
+      </label>
+      <label class="heat-check">
+        <input id="heat-zoom" type="checkbox" checked/>
+        Scale with zoom
+      </label>
+    </div>
+  </div>
+  <div id="map"></div>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

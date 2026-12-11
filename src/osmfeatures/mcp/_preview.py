@@ -1,4 +1,8 @@
-"""Local MapLibre preview. The browser fetches GeoJSON; the planner only gets a URL."""
+"""Local MapLibre preview. The browser fetches GeoJSON; the planner only gets a URL.
+
+The page is the Vite build in ``preview/dist``. Packaging runs that build.
+``make setup`` and ``make test`` do too.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,7 @@ import re
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
 from typing import Any
 from urllib.parse import urlparse
 
@@ -14,11 +19,6 @@ from urllib.parse import urlparse
 _COLLECTION_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 _SAVE_AS_SEP = re.compile(r"[\s-]+")
 _OSM_REF = re.compile(r"^(node|way|relation)/[1-9]\d*$", re.IGNORECASE)
-
-# Vector basemap, no API key. Overlay GeoJSON is fetched from this process.
-_MAP_STYLE = "https://tiles.openfreemap.org/styles/liberty"
-_MAPLIBRE_JS = "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
-_MAPLIBRE_CSS = "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
 
 
 def is_density_grid(payload: Any) -> bool:
@@ -149,390 +149,142 @@ def collection_ids_path(collection_ids: str | list[str]) -> str:
     return ",".join(parse_collection_ids(collection_ids))
 
 
-def preview_html(collection_ids: str | list[str]) -> str:
-    """MapLibre page that loads a relative ``{ids}.geojson`` next to this HTML."""
-    cid = collection_ids_path(collection_ids)
-    cid_js = json.dumps(cid)
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8"/>
-  <title>MapLark {cid}</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <meta name="referrer" content="no-referrer"/>
-  <link rel="stylesheet" href="{_MAPLIBRE_CSS}"/>
-  <style>
-    html, body, #map {{ margin: 0; height: 100%; background: #e8e4dc; }}
-    #bar {{
-      position: absolute; z-index: 1; top: 10px; left: 10px;
-      font: 13px/1.4 system-ui, sans-serif; background: #fff; padding: 8px 12px;
-      border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.15);
-      max-width: min(280px, calc(100vw - 24px));
-    }}
-    #heat-controls {{
-      display: flex; flex-direction: column; gap: 6px; margin-top: 8px;
-      padding-top: 8px; border-top: 1px solid #e5e5e5;
-    }}
-    #heat-controls[hidden] {{ display: none !important; }}
-    .heat-row {{
-      display: grid; grid-template-columns: 68px 1fr 52px;
-      align-items: center; gap: 6px; font-size: 12px; color: #333;
-    }}
-    .heat-row input[type="range"] {{ width: 100%; margin: 0; }}
-    .heat-row output {{
-      font-variant-numeric: tabular-nums; text-align: right; color: #555;
-    }}
-    .heat-check {{
-      display: flex; align-items: center; gap: 6px; font-size: 12px; color: #333;
-    }}
-    .ml-popup {{
-      font: 12px/1.35 system-ui, sans-serif;
-      max-width: 320px; max-height: 360px; overflow: auto;
-    }}
-    .ml-popup-tags {{ border-collapse: collapse; width: 100%; }}
-    .ml-popup-tags th, .ml-popup-tags td {{
-      text-align: left; vertical-align: top; padding: 2px 0;
-    }}
-    .ml-popup-tags th {{
-      color: #555; font-weight: 600; padding-right: 12px; white-space: nowrap;
-    }}
-    .ml-popup-tags td {{ word-break: break-word; }}
-    .ml-popup-tags a {{ color: #1d4ed8; }}
-    .ml-origin-marker {{
-      width: 16px; height: 16px; border-radius: 50%;
-      background: #c2410c; border: 2px solid #fff;
-      box-shadow: 0 0 0 2px #c2410c;
-    }}
-  </style>
-</head>
-<body>
-  <div id="bar">
-    <div id="bar-title">MapLark {cid}</div>
-    <div id="heat-controls" hidden>
-      <label class="heat-row">
-        <span>Intensity</span>
-        <input id="heat-intensity" type="range" min="0" max="100" value="76"/>
-        <output id="heat-intensity-val" for="heat-intensity">0.80</output>
-      </label>
-      <label class="heat-row">
-        <span>Radius</span>
-        <input id="heat-radius" type="range" min="1" max="120" value="28"/>
-        <output id="heat-radius-val" for="heat-radius">28</output>
-      </label>
-      <label class="heat-row">
-        <span>Opacity</span>
-        <input id="heat-opacity" type="range" min="0" max="100" value="88"/>
-        <output id="heat-opacity-val" for="heat-opacity">0.88</output>
-      </label>
-      <label class="heat-check">
-        <input id="heat-zoom" type="checkbox" checked/>
-        Scale with zoom
-      </label>
-    </div>
-  </div>
-  <div id="map"></div>
-  <script src="{_MAPLIBRE_JS}"></script>
-  <script>
-  const COLLECTION_ID = {cid_js};
-  const SKIP_PROP_KEYS = new Set(["tags", "centroid"]);
-  const map = new maplibregl.Map({{
-    container: "map",
-    style: {_MAP_STYLE!r},
-    center: [0, 20],
-    zoom: 1
-  }});
-  map.addControl(new maplibregl.NavigationControl(), "top-right");
+# MCP Apps (spec 2026-01-26): hosts that support it draw ``preview_map`` in the chat.
+APP_URI = "ui://maplark/map.html"
+APP_MIME_TYPE = "text/html;profile=mcp-app"
+APP_GEOJSON_META = "maplark/geojson"
+# App-only tool. preview_map's model-visible result is a URL. Hosts that drop
+# CallToolResult._meta have the view call this for geometry, one page at a time.
+APP_GEOJSON_TOOL = "preview_geojson"
+APP_MAX_GEOJSON_CHARS = 4_000_000
+_CONNECT_DOMAINS = (
+    "https://tiles.openfreemap.org",
+    "http://127.0.0.1:*",
+    "http://localhost:*",
+)
 
-  function walkCoords(c, fn) {{
-    if (typeof c[0] === "number") fn(c);
-    else for (const x of c) walkCoords(x, fn);
-  }}
-  function boundsOf(fc) {{
-    let minX = 180, minY = 90, maxX = -180, maxY = -90, n = 0;
-    for (const f of fc.features || []) {{
-      const g = f && f.geometry;
-      if (!g || !g.coordinates) continue;
-      walkCoords(g.coordinates, (c) => {{
-        n += 1;
-        minX = Math.min(minX, c[0]); minY = Math.min(minY, c[1]);
-        maxX = Math.max(maxX, c[0]); maxY = Math.max(maxY, c[1]);
-      }});
-    }}
-    const origin = fc.search_origin;
-    if (origin && origin.lng != null && origin.lat != null) {{
-      n += 1;
-      minX = Math.min(minX, origin.lng); minY = Math.min(minY, origin.lat);
-      maxX = Math.max(maxX, origin.lng); maxY = Math.max(maxY, origin.lat);
-    }}
-    return n ? [[minX, minY], [maxX, maxY]] : null;
-  }}
 
-  function intensityFromSlider(v) {{
-    return Math.pow(10, -4 + (Number(v) / 100) * 5);
-  }}
-  function formatIntensity(x) {{
-    if (x >= 0.01) return x.toFixed(2);
-    if (x >= 0.001) return x.toFixed(4);
-    return x.toExponential(1);
-  }}
-  function applyHeatPaint() {{
-    const intensity = intensityFromSlider(document.getElementById("heat-intensity").value);
-    const radius = Number(document.getElementById("heat-radius").value);
-    const opacity = Number(document.getElementById("heat-opacity").value) / 100;
-    const scaleZoom = document.getElementById("heat-zoom").checked;
-    document.getElementById("heat-intensity-val").textContent = formatIntensity(intensity);
-    document.getElementById("heat-radius-val").textContent = String(radius);
-    document.getElementById("heat-opacity-val").textContent = opacity.toFixed(2);
-    if (!map.getLayer("overlay-heat")) return;
-    if (scaleZoom) {{
-      map.setPaintProperty("overlay-heat", "heatmap-intensity", [
-        "interpolate", ["linear"], ["zoom"],
-        2, intensity * 0.06,
-        5, intensity * 0.22,
-        8, intensity * 0.7,
-        11, intensity,
-        14, intensity * 1.55
-      ]);
-      map.setPaintProperty("overlay-heat", "heatmap-radius", [
-        "interpolate", ["exponential", 2], ["zoom"],
-        2, Math.max(6, radius * 0.3),
-        6, Math.max(10, radius * 0.55),
-        9, radius,
-        12, Math.min(120, radius * 2.8),
-        15, Math.min(120, radius * 5.5)
-      ]);
-    }} else {{
-      map.setPaintProperty("overlay-heat", "heatmap-intensity", intensity);
-      map.setPaintProperty("overlay-heat", "heatmap-radius", radius);
-    }}
-    map.setPaintProperty("overlay-heat", "heatmap-opacity", opacity);
-  }}
+def app_resource_meta(extra_connect: list[str] | None = None) -> dict[str, Any]:
+    """CSP for the in-chat map. ``extra_connect`` adds the HTTP preview origin."""
+    connect = list(_CONNECT_DOMAINS)
+    for origin in extra_connect or []:
+        if origin and origin not in connect:
+            connect.append(origin)
+    return {
+        "ui": {
+            "csp": {
+                # blob: is MapLibre's worker. Without it the chat webview draws a blank canvas.
+                "resourceDomains": ["https://unpkg.com", "https://tiles.openfreemap.org", "blob:"],
+                "connectDomains": connect,
+            },
+            "prefersBorder": True,
+        }
+    }
 
-  map.on("load", async () => {{
-    const res = await fetch(COLLECTION_ID + ".geojson");
-    if (!res.ok) {{
-      document.getElementById("bar-title").textContent = "No geometry for " + COLLECTION_ID;
-      return;
-    }}
-    const fc = await res.json();
-    const isDensity = fc.kind === "density";
-    map.addSource("overlay", {{ type: "geojson", data: fc }});
-    if (isDensity) {{
-      const counts = (fc.features || []).map((f) => Number(f.properties && f.properties.count) || 0);
-      const maxCount = Math.max(1, ...counts);
-      const lnMax = Math.log(1 + maxCount);
-      map.addLayer({{
-        id: "overlay-heat",
-        type: "heatmap",
-        source: "overlay",
-        paint: {{
-          "heatmap-weight": [
-            "interpolate", ["linear"],
-            ["/", ["ln", ["+", ["coalesce", ["to-number", ["get", "count"]], 0], 1]], lnMax],
-            0, 0, 1, 1
-          ],
-          "heatmap-intensity": 0.8,
-          "heatmap-radius": 28,
-          "heatmap-opacity": 0.88,
-          "heatmap-color": [
-            "interpolate", ["linear"], ["heatmap-density"],
-            0, "rgba(29,78,216,0)",
-            0.08, "rgba(29,78,216,0.35)",
-            0.25, "#38bdf8",
-            0.45, "#fbbf24",
-            0.7, "#ea580c",
-            1, "#9f1239"
-          ]
-        }}
-      }});
-      map.addLayer({{
-        id: "overlay-point",
-        type: "circle",
-        source: "overlay",
-        paint: {{
-          "circle-radius": 10,
-          "circle-color": "#1d4ed8",
-          "circle-opacity": 0,
-          "circle-stroke-width": 0
-        }}
-      }});
-      document.getElementById("heat-controls").hidden = false;
-      applyHeatPaint();
-      ["heat-intensity", "heat-radius", "heat-opacity", "heat-zoom"].forEach((id) => {{
-        document.getElementById(id).addEventListener("input", applyHeatPaint);
-      }});
-      const n = fc.total != null ? fc.total : (fc.features || []).length;
-      document.getElementById("bar-title").textContent =
-        "MapLark " + COLLECTION_ID + " · heatmap · " + n + " features";
-    }} else {{
-      map.addLayer({{
-        id: "overlay-fill",
-        type: "fill",
-        source: "overlay",
-        filter: ["in", ["geometry-type"], ["literal", ["Polygon", "MultiPolygon"]]],
-        paint: {{ "fill-color": "#1d4ed8", "fill-opacity": 0.22 }}
-      }});
-      map.addLayer({{
-        id: "overlay-line",
-        type: "line",
-        source: "overlay",
-        filter: ["in", ["geometry-type"], ["literal", ["LineString", "MultiLineString", "Polygon", "MultiPolygon"]]],
-        paint: {{ "line-color": "#1d4ed8", "line-width": 2.5 }}
-      }});
-      map.addLayer({{
-        id: "overlay-point",
-        type: "circle",
-        source: "overlay",
-        filter: ["in", ["geometry-type"], ["literal", ["Point", "MultiPoint"]]],
-        paint: {{
-          "circle-radius": 6,
-          "circle-color": "#1d4ed8",
-          "circle-stroke-width": 1.5,
-          "circle-stroke-color": "#fff"
-        }}
-      }});
-    }}
-    function escapeHtml(s) {{
-      return String(s)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }}
-    if (fc.search_origin && fc.search_origin.lng != null && fc.search_origin.lat != null) {{
-      const el = document.createElement("div");
-      el.className = "ml-origin-marker";
-      el.title = "Search origin";
-      const originRows =
-        "<tr><th>" + escapeHtml("label") + "</th><td>" + escapeHtml("Search origin") + "</td></tr>" +
-        "<tr><th>" + escapeHtml("lon") + "</th><td>" + escapeHtml(fc.search_origin.lng) + "</td></tr>" +
-        "<tr><th>" + escapeHtml("lat") + "</th><td>" + escapeHtml(fc.search_origin.lat) + "</td></tr>";
-      new maplibregl.Marker({{ element: el }})
-        .setLngLat([fc.search_origin.lng, fc.search_origin.lat])
-        .setPopup(new maplibregl.Popup({{ maxWidth: "240px" }}).setHTML(
-          '<div class="ml-popup"><table class="ml-popup-tags">' + originRows + "</table></div>"
-        ))
-        .addTo(map);
-      if (!isDensity) {{
-        document.getElementById("bar-title").textContent = "MapLark " + COLLECTION_ID + " · origin marked";
-      }}
-    }}
-    const b = boundsOf(fc);
-    if (b) map.fitBounds(b, {{ padding: 48, maxZoom: 16 }});
-    function parseTags(props) {{
-      let tags = props && props.tags;
-      if (typeof tags === "string") {{
-        try {{ tags = JSON.parse(tags); }} catch (err) {{ tags = null; }}
-      }}
-      if (!tags || typeof tags !== "object" || Array.isArray(tags)) return null;
-      return tags;
-    }}
-    function formatPropValue(v) {{
-      if (v === null || v === undefined) return "";
-      if (typeof v === "object") return JSON.stringify(v);
-      return String(v);
-    }}
-    function isWebsiteKey(k) {{
-      const key = String(k);
-      return key === "url" || key.endsWith(":url") || key === "website" || key.includes("website");
-    }}
-    function safeHttpHref(raw, allowBareHost) {{
-      const s = String(raw).trim();
-      if (!s) return null;
-      let href = s;
-      if (!/^[a-z][a-z0-9+.-]*:/i.test(href)) {{
-        if (!allowBareHost) return null;
-        href = "https://" + href;
-      }}
-      try {{
-        const u = new URL(href);
-        if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-        return u.href;
-      }} catch (err) {{
-        return null;
-      }}
-    }}
-    function osmOrgHref(raw) {{
-      const m = String(raw).trim().match(/^(node|way|relation)\\/([1-9]\\d*)$/i);
-      if (!m) return null;
-      return "https://www.openstreetmap.org/" + m[1].toLowerCase() + "/" + m[2];
-    }}
-    function hrefFor(key, value) {{
-      if (key === "osm_id") return osmOrgHref(value);
-      return safeHttpHref(value, isWebsiteKey(key));
-    }}
-    function formatCell(key, value) {{
-      const text = formatPropValue(value);
-      const href = hrefFor(key, text);
-      if (href) {{
-        return '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener noreferrer">'
-          + escapeHtml(text) + "</a>";
-      }}
-      return escapeHtml(text);
-    }}
-    function propPriority(k) {{
-      if (k === "osm_id") return 0;
-      if (k === "name") return 1;
-      if (k === "openNow") return 2;
-      if (k === "distance_m") return 3;
-      if (k === "lon" || k === "lng") return 4;
-      if (k === "lat") return 5;
-      return 6;
-    }}
-    function popupHtml(hit) {{
-      const props = (hit && hit.properties) || {{}};
-      const tags = parseTags(props);
-      const rows = [];
-      const seen = new Set();
-      const flatKeys = Object.keys(props).filter((k) =>
-        !SKIP_PROP_KEYS.has(k) && props[k] !== undefined && props[k] !== null
-      );
-      flatKeys.sort((a, b) => {{
-        const d = propPriority(a) - propPriority(b);
-        return d !== 0 ? d : a.localeCompare(b);
-      }});
-      for (const k of flatKeys) {{
-        rows.push([k, formatPropValue(props[k])]);
-        seen.add(k);
-      }}
-      if (tags) {{
-        const tagKeys = Object.keys(tags).filter((k) => !seen.has(k));
-        tagKeys.sort((a, b) => {{
-          if (a === "name") return -1;
-          if (b === "name") return 1;
-          return a.localeCompare(b);
-        }});
-        for (const k of tagKeys) {{
-          rows.push([k, formatPropValue(tags[k])]);
-        }}
-      }}
-      if (rows.length) {{
-        const htmlRows = rows.map((pair) =>
-          "<tr><th>" + escapeHtml(pair[0]) + "</th><td>" + formatCell(pair[0], pair[1]) + "</td></tr>"
-        );
-        return '<div class="ml-popup"><table class="ml-popup-tags">' + htmlRows.join("") + "</table></div>";
-      }}
-      const fallback = props.id || hit.id || COLLECTION_ID;
-      return "<div class=\\"ml-popup\\">" + escapeHtml(fallback) + "</div>";
-    }}
-    map.on("click", (e) => {{
-      const hitLayers = isDensity
-        ? ["overlay-point"]
-        : ["overlay-fill", "overlay-line", "overlay-point"];
-      const hit = map.queryRenderedFeatures(e.point, {{
-        layers: hitLayers.filter((id) => map.getLayer(id))
-      }})[0];
-      if (!hit) return;
-      new maplibregl.Popup({{ maxWidth: "360px" }})
-        .setLngLat(e.lngLat)
-        .setHTML(popupHtml(hit))
-        .addTo(map);
-    }});
-  }});
-  </script>
-</body>
-</html>
-"""
+
+APP_RESOURCE_META = app_resource_meta()
+
+
+def geojson_within_cap(fc: dict[str, Any], max_chars: int) -> bool:
+    """True when ``fc`` serializes to at most ``max_chars``.
+
+    Walks features and stops once the running total passes the cap, so a large
+    collection is not turned into one string just to discover it does not fit.
+    A collection that might fit is measured once at the end.
+    """
+    try:
+        features = fc.get("features") or []
+        head = {key: value for key, value in fc.items() if key != "features"}
+        head["features"] = []
+        used = len(json.dumps(head))
+        if used > max_chars:
+            return False
+        for index, feat in enumerate(features):
+            # Comma-space between features, matching json.dumps' default separators.
+            used += len(json.dumps(feat)) + (2 if index else 0)
+            if used > max_chars:
+                return False
+        return len(json.dumps(fc)) <= max_chars
+    except (TypeError, ValueError):
+        return False
+
+
+def page_feature_collection(
+    fc: dict[str, Any], offset: int, max_chars: int
+) -> dict[str, Any]:
+    """One slice of ``fc`` whose JSON fits in ``max_chars``.
+
+    ``next_offset`` is set when more features remain. A single feature that
+    does not fit is ``too_large`` with no coordinates, so the caller can hand
+    the view a preview URL instead.
+    """
+    if offset < 0:
+        raise ValueError("offset must be >= 0")
+    features = [feat for feat in (fc.get("features") or []) if isinstance(feat, dict)]
+    if offset > len(features):
+        offset = len(features)
+    head = {key: value for key, value in fc.items() if key != "features"}
+    head["type"] = "FeatureCollection"
+    head["features"] = []
+    try:
+        used = len(json.dumps(head))
+    except (TypeError, ValueError):
+        return {"type": "FeatureCollection", "features": [], "too_large": True}
+    chosen: list[dict[str, Any]] = []
+    index = offset
+    while index < len(features):
+        try:
+            piece = len(json.dumps(features[index])) + (2 if chosen else 0)
+        except (TypeError, ValueError):
+            return {"type": "FeatureCollection", "features": [], "too_large": True}
+        if chosen and used + piece > max_chars:
+            break
+        if not chosen and used + piece > max_chars:
+            return {"type": "FeatureCollection", "features": [], "too_large": True}
+        chosen.append(features[index])
+        used += piece
+        index += 1
+    out = dict(head)
+    out["features"] = chosen
+    try:
+        encoded = json.dumps(out)
+    except (TypeError, ValueError):
+        return {"type": "FeatureCollection", "features": [], "too_large": True}
+    while chosen and len(encoded) > max_chars:
+        chosen.pop()
+        index -= 1
+        out["features"] = chosen
+        encoded = json.dumps(out)
+    if not chosen and offset < len(features):
+        return {"type": "FeatureCollection", "features": [], "too_large": True}
+    if index < len(features):
+        out["next_offset"] = index
+    return out
+
+
+def _built_html(name: str) -> str:
+    package = __package__
+    if not package:
+        raise RuntimeError("preview assets require a package context")
+    path = files(package).joinpath("preview", "dist", name)
+    if not path.is_file():
+        raise RuntimeError(
+            f"missing preview/dist/{name}; run make preview"
+        )
+    return path.read_text(encoding="utf-8")
+
+
+def preview_html(collection_ids: str | list[str], *, app: bool = False) -> str:
+    """MapLibre page that loads a relative ``{ids}.geojson`` next to this HTML.
+
+    ``app=True`` is the MCP Apps view: the GeoJSON arrives with the tool result.
+
+    Both documents are the Vite single-file build. The browser page reads the
+    collection id from its URL. The files are inlined because MCP Apps hosts
+    render one HTML resource and do not fetch sibling styles or scripts.
+    """
+    collection_ids_path(collection_ids)
+    return _built_html("app.html" if app else "browser.html")
 
 
 class PreviewServer:
@@ -638,6 +390,8 @@ def _handler_for(session: Any) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
+            # The in-chat map fetches this from the host's webview origin.
+            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             self.wfile.write(body)
 

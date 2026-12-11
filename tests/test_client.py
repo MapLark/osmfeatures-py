@@ -177,13 +177,13 @@ def test_query_forwards_within_and_numeric_tag(client):
 
 
 @rsps.activate
-def test_query_does_not_send_disable_budget_warning(client):
+def test_query_sends_disable_budget_warning(client):
     rsps.add(rsps.GET, FEATURES_V3_URL, json=make_feature_collection([]))
 
     client.query(bbox="18.06,59.32,18.09,59.34", disable_budget_warning=True)
 
     parsed = parse_qs(urlsplit(rsps.calls[0].request.url).query)
-    assert "disable_budget_warning" not in parsed
+    assert parsed["disable_budget_warning"] == ["true"]
 
 
 @rsps.activate

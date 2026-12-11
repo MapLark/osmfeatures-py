@@ -797,9 +797,10 @@ class OSMFeaturesClient:
         )
 
     def overpass(self, data: str) -> dict[str, Any]:
-        """Run an Overpass QL query (``POST /api/interpreter``) and return the ``[out:json]`` body.
+        """Run an Overpass QL query (``POST /api/interpreter``) and return the JSON body.
 
-        The leading settings must include ``[out:json]`` (the default output is XML).
+        The leading settings must include ``[out:json]``, or ``[out:geojson]`` for a FeatureCollection with
+        the geometry built (MapLark only, not Overpass). The default output is XML.
         ``response_headers`` carries the billed credits (``X-Usage-Credits-Charged``).
         Same payload as :meth:`AsyncOSMFeaturesClient.overpass_async`.
         """

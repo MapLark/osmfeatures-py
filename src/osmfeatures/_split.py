@@ -3,7 +3,8 @@
 ``query()`` and ``places_search()`` use the same walk. By default
 (``auto_split_skip_count=True``) each tile is fetched directly: a
 ``result_too_large`` 400 bisects the tile, and a hours-parse 400 jumps to a
-power-of-2 grid sized from the tier cap.
+power-of-2 grid sized from the tier cap. A ``response_too_large`` 400 (body
+over the size limit) bisects in both modes, since count cannot see bytes.
 
 With ``auto_split_skip_count=False`` each tile is counted before fetching.
 Count skips empty tiles and jumps to a power-of-2 grid when the match set
@@ -186,6 +187,14 @@ def is_result_too_large(exc: BaseException) -> bool:
     )
 
 
+def is_response_too_large(exc: BaseException) -> bool:
+    return (
+        isinstance(exc, OSMFeaturesAPIError)
+        and exc.status_code == 400
+        and "response_too_large" in str(exc)
+    )
+
+
 def is_hours_parse_limit(exc: BaseException) -> bool:
     return (
         isinstance(exc, OSMFeaturesAPIError)
@@ -213,6 +222,7 @@ def is_split_error(exc: BaseException) -> bool:
     """True when a 400 can be recovered by splitting the bbox."""
     return (
         is_result_too_large(exc)
+        or is_response_too_large(exc)
         or is_hours_parse_limit(exc)
         or parse_bbox_area_limit(exc) is not None
     )
@@ -409,6 +419,9 @@ async def iter_split_tiles(
             return _enqueue_area(tile, depth, limit)
         if is_hours_parse_limit(exc):
             _jump_density(tile, depth, max(last_total or 0, tile_cap) + 1)
+            return True
+        if is_response_too_large(exc):
+            _bisect(tile, depth)
             return True
         if is_result_too_large(exc):
             if auto_split_skip_count:

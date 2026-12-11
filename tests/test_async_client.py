@@ -323,14 +323,15 @@ async def test_async_query_rejects_cursor():
     assert transport.call_count == 0
 
 
-async def test_async_query_does_not_send_disable_budget_warning():
+async def test_async_query_sends_disable_budget_warning():
+    """v3 reads it: it lifts the response size limit (HTTP 400 response_too_large)."""
     transport = _MockTransport([(200, make_feature_collection([]))])
     client = _make_client(transport)
     async with client:
         await client.query_async(
             bbox="18.06,59.32,18.09,59.34", disable_budget_warning=True
         )
-    assert "disable_budget_warning" not in dict(transport.requests[0].url.params)
+    assert dict(transport.requests[0].url.params)["disable_budget_warning"] == "true"
 
 
 async def test_async_query_binary_rejects_auto_split():
@@ -425,6 +426,32 @@ async def test_async_query_auto_split_aborts_when_match_count_exceeds_16_tiles()
     assert transport.call_count == 2
     assert transport.requests[0].url.path.endswith("/v1/account/tier")
     assert transport.requests[1].url.path.endswith("/v2/osm_features/count")
+
+
+async def test_async_query_auto_split_halves_on_response_too_large_and_forwards_override():
+    """A body over the size limit bisects even when counting first (count cannot see bytes), and
+    disable_budget_warning reaches every v3 fetch, as the 400 tells callers to send it."""
+    bbox = "0,0,2,2"
+    halves = split_bbox_tiles(bbox, 2)
+    too_big = (400, {"detail": "response_too_large: This response is 31.0 MB", "status_code": 400,
+                     "subtype": "response_too_large"})
+    transport = _MockTransport([
+        _account_tier(), _stats_total(1), too_big,
+        _stats_total(1), features_page([make_test_feature("way/1")]),
+        _stats_total(1), features_page([make_test_feature("way/2")]),
+    ])
+    client = _make_client(transport)
+    async with client:
+        result = await client.query_async(
+            bbox=bbox, tags=["building"], auto_split=True, auto_split_skip_count=False,
+            disable_budget_warning=True,
+        )
+    assert [f.id for f in result.features] == ["way/1", "way/2"]
+    assert _bboxes(transport, "/v3/osm_features") == [bbox, *halves]
+    assert all(
+        r.url.params.get("disable_budget_warning") == "true"
+        for r in transport.requests if r.url.path == "/v3/osm_features"
+    )
 
 
 async def test_async_query_auto_split_uses_paid_tier_max_limit():

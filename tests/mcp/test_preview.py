@@ -88,12 +88,14 @@ def test_parse_collection_ids():
 def test_preview_html_uses_openfreemap_and_relative_geojson():
     html = preview_html("fc_3")
     assert "tiles.openfreemap.org/styles/liberty" in html
-    assert '"fc_3"' in html
+    # The id is the last segment of the preview URL, not baked into the document.
+    assert "location.pathname" in html
+    assert '"fc_3"' not in html
     assert 'fetch(COLLECTION_ID + ".geojson")' in html
     assert "/collections/" not in html
-    assert "FeatureCollection" not in html
+    assert '"type": "FeatureCollection"' not in html
     assert "JSON.parse(tags)" in html
-    assert "popupHtml" in html
+    assert "popupTable" in html
     assert "SKIP_PROP_KEYS" in html
     assert "openNow" in html
     assert "distance_m" in html
@@ -101,18 +103,17 @@ def test_preview_html_uses_openfreemap_and_relative_geojson():
     assert "openstreetmap.org" in html
     assert "isWebsiteKey" in html
     assert "safeHttpHref" in html
-    assert "formatCell" in html
     assert "noopener noreferrer" in html
     assert "pointLonLat" not in html
     assert "search_origin" in html
     assert "ml-origin-marker" in html
     assert "ml-popup-tags" in html
-    assert "setHTML" in html
-    assert "escapeHtml" in html
+    assert "setDOMContent" in html
+    assert "textContent" in html
     assert 'name="referrer" content="no-referrer"' in html
-    # Origin marker popup escapes lon/lat (same helper as feature popups).
-    assert 'escapeHtml(fc.search_origin.lng)' in html
-    assert 'escapeHtml(fc.search_origin.lat)' in html
+    # Origin marker popup puts lon/lat in text nodes, through the same table as features.
+    assert '["lon", fc.search_origin.lng]' in html
+    assert '["lat", fc.search_origin.lat]' in html
     assert 'fc.kind === "density"' in html
     assert 'id: "overlay-heat"' in html
     assert 'type: "heatmap"' in html
@@ -124,6 +125,11 @@ def test_preview_html_uses_openfreemap_and_relative_geojson():
     assert "heatmap-radius" in html
     assert "Scale with zoom" in html
     assert 'id="bar-title"' in html
+    # Dark chat hosts set body color to a light --vscode-editor-foreground.
+    # The white badge must paint its own ink, including against !important host color.
+    assert "color: #1a1a1a !important" in html
+    assert "-webkit-text-fill-color: #1a1a1a !important" in html
+    assert 'style="color:#1a1a1a;-webkit-text-fill-color:#1a1a1a"' in html
 
 
 def test_geojson_for_map_marks_density_heatmap():
@@ -208,6 +214,7 @@ def test_http_preview_and_geojson(preview):
         }
     with urlopen(f"{server.base_url}/collections/fc_1.geojson", timeout=2) as resp:
         body = json.loads(resp.read())
+        assert resp.headers.get("Access-Control-Allow-Origin") == "*"
         assert body["features"][0]["geometry"]["coordinates"] == [18.075, 59.316]
         assert body["features"][0]["properties"]["name"] == "Drop Coffee"
         assert body["features"][0]["properties"]["osm_id"] == "node/1"
@@ -324,7 +331,8 @@ def test_http_combined_places_and_route(preview):
     )
     with urlopen(f"{server.base_url}/preview/fc_1,fc_2", timeout=2) as resp:
         html = resp.read().decode()
-        assert '"fc_1,fc_2"' in html
+        assert "location.pathname" in html
+        assert 'fetch(COLLECTION_ID + ".geojson")' in html
     with urlopen(f"{server.base_url}/collections/fc_1,fc_2.geojson", timeout=2) as resp:
         body = json.loads(resp.read())
     kinds = {f["geometry"]["type"] for f in body["features"]}

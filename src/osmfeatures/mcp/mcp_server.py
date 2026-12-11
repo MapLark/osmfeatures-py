@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import inspect
 import json
+import os
 import re
 import time
 from collections.abc import Callable
@@ -20,8 +21,9 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, TextContent
 from starlette.applications import Starlette
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
@@ -34,7 +36,18 @@ from ._mcp_session import (
     GeoAgentSession,
     require_places_search_spatial,
 )
-from ._preview import PreviewServer, mapped_geojson, parse_collection_ids, preview_html, validate_collection_id
+from ._preview import (
+    APP_GEOJSON_META,
+    APP_MAX_GEOJSON_CHARS,
+    APP_MIME_TYPE,
+    APP_RESOURCE_META,
+    APP_URI,
+    PreviewServer,
+    app_resource_meta,
+    geojson_within_cap,
+    mapped_geojson, page_feature_collection, parse_collection_ids, preview_html,
+    validate_collection_id,
+)
 from ._taginfo import DEFAULT_LIMIT, MAX_LIMIT, taginfo_lookup
 
 HTTP_HOST = "127.0.0.1"
@@ -109,6 +122,36 @@ def _preview_getter(
         return lambda: preview
     held = PreviewServer(_SessionView(get_session))
     return lambda: held
+
+
+def _renders_apps(ctx: Context) -> bool:
+    """The client advertised the MCP Apps extension at initialize."""
+    try:
+        caps = ctx.session.client_params.capabilities
+    except (AttributeError, ValueError):  # no request or no initialize
+        return False
+    return "io.modelcontextprotocol/ui" in ((caps.model_extra or {}).get("extensions") or {})
+
+
+def _connect_origin(mcp: FastMCP) -> str | None:
+    """Public origin of the HTTP request serving the map resource, when there is one."""
+    try:
+        request = mcp.get_context().request_context.request
+    except (AttributeError, LookupError, ValueError):
+        return None
+    if not isinstance(request, Request):
+        return None
+    origin = public_origin(request)
+    if origin.startswith("http://") or origin.startswith("https://"):
+        return origin
+    return None
+
+
+def _env_public_origin() -> str | None:
+    origin = os.environ.get("OSMFEATURES_PUBLIC_ORIGIN", "").strip().rstrip("/")
+    if origin.startswith("http://") or origin.startswith("https://"):
+        return origin
+    return None
 
 
 class _SessionView:
@@ -285,6 +328,8 @@ def build_server(
         limit: int | None = None,
         auto_split: bool = False,
         auto_split_skip_count: bool = True,
+        clip_geometry: bool | None = None,
+        disable_budget_warning: bool = False,
         save_as: str | None = None,
     ) -> dict[str, Any]:
         """
@@ -294,6 +339,8 @@ def build_server(
         auto_split_skip_count (default true, with auto_split) never counts and fetches tiles directly, halving on result_too_large:
         faster for sparse or rare-tag bboxes, but each failed fetch is billed as a full tile, so pass auto_split_skip_count=false
         (count first) in dense areas (Manhattan, Chicago, London, Berlin, Beijing).
+        A response_too_large 400 (body over the size limit): pass clip_geometry=true when long roads, rivers or
+        boundaries cross a small window (auto_split also halves on it); disable_budget_warning=true downloads it anyway.
         location is numeric lat,lng, not a place name. within is way/<id> or relation/<id>. 
         Non-points include centroids for local joins. Stores the result (preview_map, joins).
         Prefer this over overpass_query for tag + bbox/radius/within searches; use overpass_query only for what tags cannot express.
@@ -310,6 +357,8 @@ def build_server(
             limit=limit,
             auto_split=auto_split,
             auto_split_skip_count=auto_split_skip_count,
+            clip_geometry=clip_geometry,
+            disable_budget_warning=disable_budget_warning,
             save_as=save_as,
         )
 
@@ -319,15 +368,32 @@ def build_server(
             str,
             Field(
                 description=(
-                    "Overpass QL whose leading settings include [out:json]. "
+                    "Overpass QL. Leading settings: [out:json] (text, paged) or [out:geojson] "
+                    "(stored collection for preview_map). "
                     "Nodes: [out:json][timeout:25];node[\"amenity\"=\"cafe\"](59.32,18.05,59.34,18.10);out; "
-                    "Ways and relations: the same with out center (out body has no coordinates)."
+                    "Ways and relations: out center for points, or [out:geojson] with out geom to draw lines. "
+                    "save_as applies to [out:geojson] only."
                 )
             ),
         ],
-    ) -> dict[str, Any]:
-        """Run Overpass QL (POST /api/interpreter, a subset of Overpass 0.7.62, current data). Use it only for what features_query tags cannot say: set difference or union of different selections, recursion (> < >> <<, nodes of a way, ways of a relation, members), around a line or a result set, area["name"=...] / is_in, out count or out center. Leading settings must include [out:json] (the default output is XML). out count prints only one totals element: count is that integer total and counts breaks it down (nodes, ways, relations, total). A response that also prints elements keeps count as how many elements came back, and puts the count statement on counts. Nodes have lat/lon on out body. Ways and relations get lon/lat from out center, or from the bounds midpoint on out bb and out geom (the bbox centre, the same point out center prints, not a polygon centroid). out body on a way has member node ids and no coordinates; use out center. Nothing is stored: items are capped, with no geometry or coordinate arrays, so no preview_map or joins. A result over the plan's max_limit is a 400 result_too_large, never cut: narrow the window. Unsupported constructs (foreach, make, convert, out meta, history) are a 400 naming the construct. Billed once per request (see response_headers)."""
-        return await get_session().overpass(query)
+        offset: int = 0,
+        max_chars: int = 30_000,
+        geometry: bool = False,
+        save_as: str | None = None,
+    ) -> CallToolResult:
+        """Run Overpass QL (POST /api/interpreter, a subset of Overpass 0.7.62, current data). Use it only for what features_query tags cannot say: set difference or union of different selections, recursion (> < >> <<, nodes of a way, ways of a relation, members), around a line or a result set, area["name"=...] / is_in, out count or out center. Leading settings must include [out:json] or [out:geojson] (the default output is XML). [out:geojson] is MapLark's, not Overpass's: the result is stored like features_query (collection_id at the top level, save_as, summary items with tags, length_m, area_m2) for preview_map, read_collection and export_geojson. With out or out geom it has full lines and polygons, relations included, and no lon/lat on ways; use out center for points, which the joins (nearest_within, pairs_within) need. out count is [out:json] only. With [out:json] the answer is text: a first line with the element count by type and the data timestamp, the ODbL notice, then one element per line as compact JSON, as the interpreter returned it (out count is one count element; out body ways have node ids and no coordinates, use out center or out geom). An answer is cut at max_chars (default 30000, up to 200000) between elements; the first line then gives the next offset. Call again with the same query and that offset: it reads the stored result of your last overpass_query, free. That body stays until the next [out:json] query, including across later searches. A call at offset 0 without geometry=true, or for another query, runs it and is billed, so narrow with out count or out center N. geometry=true re-reads the stored result at any offset, including 0, and is free. out geom vertex lists are left out (bounds, center, node lat/lon, and member refs stay); pass geometry=true with the same query to read vertex lists that fit in max_chars from the stored result, free. A list longer than max_chars is left out; use [out:geojson] and preview_map to draw it. [out:json] has no collection_id. save_as applies to [out:geojson] only. A result over the plan's max_limit is a 400 result_too_large, never cut: narrow the window. Unsupported constructs (foreach, make, convert, out meta, history) are a 400 naming the construct. """
+        out = await get_session().overpass(
+            query, offset=offset, max_chars=max_chars, geometry=geometry, save_as=save_as
+        )
+        if isinstance(out, str):
+            return CallToolResult(
+                content=[TextContent(type="text", text=out)],
+                structuredContent={"result": out},
+            )
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(out))],
+            structuredContent=out,
+        )
 
     @mcp.tool()
     async def features_count(
@@ -489,16 +555,83 @@ def build_server(
         """Keep stored point features that fall inside a stored polygon (isochrone)."""
         return get_session().points_in_polygon(points_id, polygon_id, save_as=save_as)
 
-    @mcp.tool()
+    @mcp.resource(APP_URI, mime_type=APP_MIME_TYPE, meta=APP_RESOURCE_META)
+    def map_view() -> str:
+        """In-chat map for preview_map."""
+        # Read after this returns uses resource.meta, same task, so the origin
+        # for this request is the one the host applies.
+        for resource in mcp._resource_manager.list_resources():
+            if str(resource.uri) == APP_URI:
+                extra = [item for item in (_connect_origin(mcp), _env_public_origin()) if item]
+                resource.meta = app_resource_meta(extra)
+                break
+        return preview_html("map", app=True)
+
+    @mcp.tool(meta={"ui": {"resourceUri": APP_URI}})
     def preview_map(
+        ctx: Context,
         collection_ids: list[str] | None = None,
         open_browser: bool = True,
-    ) -> dict[str, Any]:
-        """Open MapLibre + OpenFreeMap. Omit collection_ids to draw the latest stored collection. Returns a URL, not geometry."""
+    ) -> CallToolResult:
+        """Draw collections on a map (MapLibre + OpenFreeMap), in the chat where the client supports MCP Apps, else in the browser. Omit collection_ids to draw the latest stored collection. Returns a URL, not geometry."""
+        session = get_session()
         ids = [str(item).strip() for item in (collection_ids or []) if str(item).strip()]
         if not ids:
-            ids = [get_session().latest_collection_id()]
-        return get_preview().open(ids, open_browser=open_browser)
+            ids = [session.latest_collection_id()]
+        apps = _renders_apps(ctx)
+        out = get_preview().open(ids, open_browser=open_browser and not apps)
+        # ``content`` and ``structuredContent`` are what a host puts in the model
+        # transcript. Geometry is attached in ``_meta`` only for an apps client,
+        # and only when it fits. A larger map is paged by preview_geojson or fetched
+        # from preview_url. A client without the UI extension gets the URL alone.
+        meta = None
+        if apps:
+            try:
+                fc = mapped_geojson(session, ids)
+            except (KeyError, TypeError, ValueError):
+                fc = None
+            if fc is not None and geojson_within_cap(fc, APP_MAX_GEOJSON_CHARS):
+                meta = {APP_GEOJSON_META: fc}
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(out))],
+            structuredContent=out,
+            _meta=meta,
+        )
+
+    @mcp.tool(meta={"ui": {"visibility": ["app"]}})
+    def preview_geojson(
+        collection_ids: list[str] | None = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """One page of a FeatureCollection for the in-chat map. The map view calls this; the model does not. Pages stay within the embed cap. next_offset is set when more features remain. A single feature that does not fit returns too_large and preview_url, with no coordinates."""
+        session = get_session()
+        ids = [str(item).strip() for item in (collection_ids or []) if str(item).strip()]
+        if not ids:
+            ids = [session.latest_collection_id()]
+        fc = mapped_geojson(session, ids)
+        page = page_feature_collection(fc, offset, APP_MAX_GEOJSON_CHARS)
+        if page.get("too_large"):
+            preview = get_preview().open(ids, open_browser=False)
+            return {
+                "type": "FeatureCollection",
+                "features": [],
+                "too_large": True,
+                "preview_url": preview["preview_url"],
+                "collection_ids": ids,
+            }
+        return page
+
+    @mcp.tool()
+    def read_collection(
+        collection_id: str | None = None,
+        offset: int = 0,
+        limit: int = 40,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Read a stored collection past the first items of its summary. Free: no API call. Returns count, items (id, name, tags, lon/lat, no geometry) from offset, up to limit (max 200), and next_offset when more remain. Pass tags (tag keys, e.g. ["cuisine"]) to keep only those on tags and nearest_tags, so pages stay small. Omit collection_id for the latest stored collection."""
+        return get_session().read_collection(
+            collection_id, offset=offset, limit=limit, tags=tags
+        )
 
     @mcp.tool()
     def export_geojson(collection_id: str | None = None) -> dict[str, Any]:

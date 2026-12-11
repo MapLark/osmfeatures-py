@@ -13,12 +13,12 @@ import hashlib
 import inspect
 import json
 import tempfile
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import Any
 
 from .._geo_agent import normalize_travel_mode
-from .._overpass import require_json_output
+from .._overpass import leading_out_format, require_json_output
 from ..geometry import point_in_geometry
 from ..models import DensityFeatureCollection, OSMFeatureCollection
 from ..nearest import MAX_COMPARISONS, nearest_within, pairs_within
@@ -26,8 +26,13 @@ from ._preview import is_density_grid, normalize_save_as, validate_collection_id
 
 # Planner summaries list at most this many items; ``count`` is still the full total.
 SUMMARY_ITEM_CAP = 40
+READ_ITEM_CAP = 200
 _STORE_MAX_COLLECTIONS = 64
-_COUNT_TAG_KEYS = ("nodes", "ways", "relations", "areas", "total")
+# ponytail: per session, by feature count (10k are about 16 MB as points, 160 MB as
+# 100-vertex lines); nothing bounds all hosted sessions together. Upgrade path: disk.
+_STORE_MAX_FEATURES = 50_000
+OVERPASS_PAGE_CHARS = 30_000
+OVERPASS_MAX_PAGE_CHARS = 200_000
 _PLAN_KEYS = (
     "label", "prices", "credits_per_month", "geocode_per_month", "overage_usd_per_thousand",
     "overage_eur_per_thousand", "max_limit", "timeout_s", "max_concurrent",
@@ -427,61 +432,175 @@ def _ordered_stop_point_features(
 _COORDINATE_PROPERTY_KEYS = frozenset({"centroid", "coordinates"})
 
 
-def _overpass_counts(tags: Any) -> dict[str, int] | None:
-    """``out count`` tags (string counts) as ints. ``total`` is required."""
-    if not isinstance(tags, dict) or "total" not in tags:
-        return None
-    out: dict[str, int] = {}
-    for key in _COUNT_TAG_KEYS:
-        if key not in tags:
-            continue
-        try:
-            out[key] = int(tags[key])
-        except (TypeError, ValueError):
-            return None
-    return out if "total" in out else None
+def _without_geometry(el: dict[str, Any]) -> dict[str, Any]:
+    """Element minus ``out geom`` vertex lists, its own and its members'.
 
-
-def _finite_pair(lat: Any, lon: Any) -> tuple[float, float] | None:
-    if lat is None or lon is None:
-        return None
-    try:
-        return float(lon), float(lat)
-    except (TypeError, ValueError):
-        return None
-
-
-def _overpass_lon_lat(el: dict[str, Any]) -> tuple[float, float] | None:
-    """Node lat/lon, then ``out center``, then the ``bounds`` midpoint.
-
-    ``out center`` is the centre of the bounding box (QL wiki), the same point
-    ``out bb`` and ``out geom`` print as ``bounds``. ``out body`` on a way has
-    member ids and no coordinates.
+    ``bounds``, ``center`` and node ``lat``/``lon`` stay. A member that is not
+    a dict is left as it is.
     """
-    point = _finite_pair(el.get("lat"), el.get("lon"))
-    if point is not None:
-        return point
-    center = el.get("center")
-    if isinstance(center, dict):
-        point = _finite_pair(center.get("lat"), center.get("lon"))
-        if point is not None:
-            return point
-    bounds = el.get("bounds")
-    if not isinstance(bounds, dict):
-        return None
-    try:
-        lat = round((float(bounds["minlat"]) + float(bounds["maxlat"])) / 2, 7)
-        lon = round((float(bounds["minlon"]) + float(bounds["maxlon"])) / 2, 7)
-    except (KeyError, TypeError, ValueError):
-        return None
-    return lon, lat
+    out = {k: v for k, v in el.items() if k != "geometry"}
+    members = out.get("members")
+    if isinstance(members, list):
+        out["members"] = [
+            {k: v for k, v in m.items() if k != "geometry"} if isinstance(m, dict) else m
+            for m in members
+        ]
+    return out
 
 
-def _slim_tags(tags: dict[str, Any], *, name: Any, drop_hours: bool) -> dict[str, Any]:
-    """Tags minus a ``name`` that repeats item ``name`` and, with ``openNow``, ``opening_hours``."""
+def _has_vertex_list(el: dict[str, Any]) -> bool:
+    """True when the element or a relation member carries an ``out geom`` vertex list."""
+    if el.get("geometry"):
+        return True
+    members = el.get("members")
+    if not isinstance(members, list):
+        return False
+    return any(isinstance(m, dict) and m.get("geometry") for m in members)
+
+
+def _overpass_line(el: dict[str, Any], max_chars: int, *, geometry: bool) -> tuple[str, bool, bool]:
+    """Compact JSON for one element, whether vertices were dropped, and whether the line is a stub.
+
+    ``geometry=false`` always drops vertex lists. ``geometry=true`` prints them
+    when the line fits in ``max_chars``; when it does not, the line is the
+    element without vertices (tags, bounds, member refs) instead of a stub.
+    A line that still exceeds ``max_chars`` is a stub, so the next offset moves on.
+    The stub flag is separate from the vertex flag: a stub has lost tags as well.
+    """
+    vertices_too_big = False
+    body: dict[str, Any] = el
+    if not geometry:
+        body = _without_geometry(el)
+    line = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+    if geometry and len(line) > max_chars and _has_vertex_list(el):
+        body = _without_geometry(el)
+        line = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+        vertices_too_big = True
+    stubbed = False
+    if len(line) > max_chars:
+        line = json.dumps(
+            {"type": el.get("type"), "id": el.get("id"), "omitted_chars": len(line)},
+            separators=(",", ":"),
+        )
+        stubbed = True
+    return line, vertices_too_big, stubbed
+
+
+def _overpass_page(
+    payload: dict[str, Any], offset: int, max_chars: int,
+    *, geometry: bool = False, stored: bool = False
+) -> str:
+    """Text page of an ``[out:json]`` body: header lines, then one element per line.
+
+    ``offset`` counts elements, so a page never splits one.
+    """
+    elements = [el for el in payload.get("elements") or [] if isinstance(el, dict)]
+    lines: list[str] = []
+    used = 0
+    omitted = False
+    vertices_too_big = False
+    stubbed = False
+    for el in elements[offset:]:
+        line, too_big, was_stub = _overpass_line(el, max_chars, geometry=geometry)
+        if lines and used + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+        omitted = omitted or (not geometry and _has_vertex_list(el))
+        vertices_too_big = vertices_too_big or too_big
+        stubbed = stubbed or was_stub
+    types = Counter(str(el.get("type")) for el in elements)
+    head = f"{len(elements)} elements"
+    if types:
+        head += " (" + ", ".join(f"{n} {kind}" for kind, n in types.items()) + ")"
+    osm3s = payload.get("osm3s")
+    if isinstance(osm3s, dict) and osm3s.get("timestamp_osm_base"):
+        head += f", data as of {osm3s['timestamp_osm_base']}"
+    end = offset + len(lines)
+    if offset or end < len(elements):
+        head += f". Showing {len(lines)} from offset {offset}"
+        if end < len(elements):
+            head += f"; next offset={end}"
+    out = [head + ".", "Data (c) OpenStreetMap contributors, ODbL 1.0."]
+    if payload.get("_maplark_geometry_dropped"):
+        out.append(
+            "vertex lists were not kept: the result exceeded the session store. "
+            "Draw it with [out:geojson] and preview_map."
+        )
+    elif omitted:
+        out.append(
+            "geometry omitted: same query with geometry=true reads vertex lists that fit in "
+            "max_chars from the stored result, free. A longer list stays omitted; draw it "
+            "with [out:geojson] and preview_map."
+        )
+    if stubbed:
+        out.append(
+            "an element exceeded max_chars and was reduced to type, id, and omitted_chars. "
+            "Raise max_chars (up to 200000) and pass geometry=true to re-read it from the stored result."
+        )
+    elif vertices_too_big:
+        out.append(
+            "vertex list exceeds max_chars and was left out. Use [out:geojson] and preview_map to draw it."
+        )
+    if payload.get("remark"):
+        out.append(f"remark: {payload['remark']}")
+    headers = payload.get("response_headers")
+    if stored:
+        out.append("Read from the stored result: no query run, no credits.")
+    elif headers:
+        out.append(" ".join(f"{key}: {value}" for key, value in headers.items()))
+    return "\n".join(out + lines)
+
+
+_WEBSITE_TAG_KEYS = ("website", "contact:website")
+
+
+def _http_website(value: Any) -> str | None:
+    """An ``http`` or ``https`` URL. A bare host becomes ``https://``. Other schemes are rejected."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or any(ch.isspace() for ch in text):
+        return None
+    lower = text.lower()
+    if lower.startswith("https://") or lower.startswith("http://"):
+        return text
+    if ":" in text or text.startswith("//") or "." not in text:
+        return None
+    return "https://" + text
+
+
+def _website_from_tags(tags: dict[str, Any]) -> str | None:
+    """Official site: ``website``, else ``contact:website``. Only http(s) values."""
+    for key in _WEBSITE_TAG_KEYS:
+        found = _http_website(tags.get(key))
+        if found:
+            return found
+    return None
+
+
+def _slim_tags(
+    tags: dict[str, Any],
+    *,
+    name: Any,
+    drop_hours: bool,
+    website: str | None = None,
+) -> dict[str, Any]:
+    """Tags minus a ``name`` that repeats item ``name`` and, with ``openNow``, ``opening_hours``.
+
+    A promoted ``website`` drops ``website`` / ``contact:website`` tags that repeat it.
+    A different ``contact:website`` stays in tags.
+    """
     drop = {"opening_hours"} if drop_hours else set()
     if name and str(tags.get("name")) == str(name):
         drop.add("name")
+    if website:
+        for key in _WEBSITE_TAG_KEYS:
+            value = tags.get(key)
+            if isinstance(value, str) and (
+                value.strip() == website or _http_website(value) == website
+            ):
+                drop.add(key)
     return {k: v for k, v in tags.items() if k not in drop}
 
 
@@ -492,8 +611,10 @@ def _place_item(feat: dict[str, Any], *, distance_m: float | None = None) -> dic
     ``area_m2``, ``length_m``, ``openNow``, ``tags``, … pass through).
     ``osm_id`` is dropped when it repeats ``id``; ``tags`` omits ``name``
     when it equals ``name`` and ``opening_hours`` when ``openNow`` is present.
-    Adds ``id``, ``name`` (from tags when missing), ``lon``/``lat`` from
-    geometry or centroid, and optional join ``distance_m``.
+    Adds ``id``, ``name`` (from tags when missing), ``website`` (from
+    ``tags.website``, else ``tags.contact:website``; that copied key leaves
+    ``tags``), ``lon``/``lat`` from geometry or centroid, and optional join
+    ``distance_m``.
     """
     props = feat.get("properties")
     item: dict[str, Any] = {
@@ -511,7 +632,15 @@ def _place_item(feat: dict[str, Any], *, distance_m: float | None = None) -> dic
     if name is None or name == "":
         name = str(tags["name"]) if tags.get("name") else None
     item["name"] = str(name) if name is not None else None
-    item["tags"] = _slim_tags(tags, name=item["name"], drop_hours=item.get("openNow") is not None)
+    website = _http_website(item.get("website")) or _website_from_tags(tags)
+    if website:
+        item["website"] = website
+    else:
+        item.pop("website", None)
+        website = None
+    item["tags"] = _slim_tags(
+        tags, name=item["name"], drop_hours=item.get("openNow") is not None, website=website
+    )
     pt = _lon_lat(feat)
     if pt is not None:
         item["lon"], item["lat"] = pt
@@ -573,6 +702,103 @@ def _summary_items(
     return out
 
 
+def _pair_item(pair: dict[str, Any]) -> dict[str, Any]:
+    feat = pair["feature"]
+    near = pair["nearest"]
+    item = _place_item(feat, distance_m=pair["distance_m"])
+    item.update(
+        {
+            "nearest_id": near.get("id"),
+            "nearest_name": feature_name(near),
+            # No nearest_openNow is emitted, so keep opening_hours here.
+            "nearest_tags": _slim_tags(
+                feature_tags(near), name=feature_name(near), drop_hours=False
+            ),
+        }
+    )
+    npt = _lon_lat(near)
+    if npt is not None:
+        item["nearest_lon"], item["nearest_lat"] = npt
+    return item
+
+
+def _coord_vertices(coords: Any) -> int:
+    """Positions in a GeoJSON coordinate array."""
+    if not isinstance(coords, list) or not coords:
+        return 0
+    if isinstance(coords[0], (int, float)):
+        return 1
+    return sum(_coord_vertices(part) for part in coords)
+
+
+def _geometry_vertices(geom: Any) -> int:
+    if not isinstance(geom, dict):
+        return 0
+    return _coord_vertices(geom.get("coordinates"))
+
+
+def _vertices_in(seq: list[Any]) -> int:
+    total = 0
+    for item in seq:
+        if not isinstance(item, dict):
+            continue
+        total += _geometry_vertices(item.get("geometry"))
+        for key in ("feature", "nearest"):
+            nested = item.get(key)
+            if isinstance(nested, dict):
+                total += _geometry_vertices(nested.get("geometry"))
+    return total
+
+
+def _stored_size(payload: Any) -> int:
+    """Vertices in the stored geometry, and at least one per feature, item, or pair.
+
+    A route or isochrone has no feature list; its linestring or polygon counts.
+    A point feature is one vertex, so a collection of points still counts features.
+    """
+    if not isinstance(payload, dict):
+        return 1
+    for key in ("features", "items", "pairs"):
+        seq = payload.get(key)
+        if isinstance(seq, list):
+            return max(len(seq), _vertices_in(seq))
+    return max(1, _geometry_vertices(payload.get("geometry")))
+
+
+def _overpass_vertex_count(payload: dict[str, Any]) -> int:
+    """``out geom`` positions on elements and relation members."""
+    total = 0
+    elements = payload.get("elements") or []
+    if not isinstance(elements, list):
+        return 0
+    for el in elements:
+        if not isinstance(el, dict):
+            continue
+        geom = el.get("geometry")
+        if isinstance(geom, list):
+            total += len(geom)
+        members = el.get("members")
+        if isinstance(members, list):
+            for member in members:
+                if isinstance(member, dict) and isinstance(member.get("geometry"), list):
+                    total += len(member["geometry"])
+    return total
+
+
+def _retain_overpass_body(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep the body for free paging. Drop vertex lists when they exceed the store cap."""
+    if _overpass_vertex_count(payload) <= _STORE_MAX_FEATURES:
+        return payload
+    elements = [
+        _without_geometry(el) if isinstance(el, dict) else el
+        for el in (payload.get("elements") or [])
+    ]
+    kept = dict(payload)
+    kept["elements"] = elements
+    kept["_maplark_geometry_dropped"] = True
+    return kept
+
+
 async def invoke_client(client: Any, name: str, *args: Any, **kwargs: Any) -> Any:
     """Call ``name_async`` on an async MapLark client, else the sync method."""
     fn = getattr(client, f"{name}_async", None) or getattr(client, name)
@@ -609,6 +835,10 @@ class GeoAgentSession:
     ) -> None:
         self._client = client
         self._store: OrderedDict[str, Any] = OrderedDict()
+        # Last [out:json] body. offset and geometry=true re-read it until the next
+        # [out:json] query replaces it. One body per session, outside the collection
+        # cap: dropping it on _put re-billed the next page.
+        self._overpass_last: tuple[str, dict[str, Any]] | None = None
         self._next = 1
         self._last_put: str | None = None
         self._last_places_put: str | None = None
@@ -646,8 +876,12 @@ class GeoAgentSession:
         self._last_put = key
         if _non_places_reason(payload) is None:
             self._last_places_put = key
-        while len(self._store) > self._max_collections:
-            self._store.popitem(last=False)
+        total = sum(map(_stored_size, self._store.values()))
+        # Oldest first. The collection just stored stays, however large it is.
+        while len(self._store) > 1 and (
+            len(self._store) > self._max_collections or total > _STORE_MAX_FEATURES
+        ):
+            total -= _stored_size(self._store.popitem(last=False)[1])
         return key
 
     def latest_collection_id(self) -> str:
@@ -953,6 +1187,8 @@ class GeoAgentSession:
         limit: int | None = None,
         auto_split: bool = False,
         auto_split_skip_count: bool = True,
+        clip_geometry: bool | None = None,
+        disable_budget_warning: bool = False,
         save_as: str | None = None,
     ) -> dict[str, Any]:
         payload = await invoke_client(
@@ -969,9 +1205,11 @@ class GeoAgentSession:
             centroid=True,
             node_ids=False,  # way node IDs bloat agent context
             members=False,  # so do relation member lists
+            clip_geometry=clip_geometry,
             limit=limit,
             auto_split=auto_split,
             auto_split_skip_count=auto_split_skip_count,
+            disable_budget_warning=disable_budget_warning,
         )
         cid = self._put(payload, save_as=save_as)
         return self._summarize_query(cid, payload)
@@ -1040,56 +1278,49 @@ class GeoAgentSession:
         cid = self._put(payload, save_as=save_as)
         return _summarize_density(cid, payload)
 
-    async def overpass(self, query: str) -> dict[str, Any]:
-        """Overpass QL via ``POST /api/interpreter``. Summary only: not stored, no map preview."""
+    async def overpass(
+        self,
+        query: str,
+        offset: int = 0,
+        max_chars: int = OVERPASS_PAGE_CHARS,
+        geometry: bool = False,
+        save_as: str | None = None,
+    ) -> str | dict[str, Any]:
+        """Overpass QL via ``POST /api/interpreter``, one text page.
+
+        The body is kept until the next ``[out:json]`` query, so an ``offset``
+        or ``geometry=true`` call for the same query reads it instead of running
+        (and billing) again, including ``geometry=true`` at offset 0. A later
+        stored collection does not drop it. Vertex lists over the session cap
+        are dropped before the body is kept.
+        ``[out:geojson]`` is a FeatureCollection instead: stored as a collection
+        and summarized like ``query``, so it can be drawn and joined.
+        ``save_as`` names that collection; it is rejected for ``[out:json]``.
+        """
+        if leading_out_format(query) == "geojson":
+            if offset or geometry:
+                raise ValueError("offset and geometry are for [out:json]; read an [out:geojson] result with read_collection")
+            payload = await invoke_client(self._client, "overpass", query)
+            if not isinstance(payload, dict) or payload.get("type") != "FeatureCollection":
+                raise ValueError("overpass [out:geojson] response was not a FeatureCollection")
+            return self._summarize_query(self._put(payload, save_as=save_as), payload)
+        if save_as:
+            raise ValueError("save_as stores an [out:geojson] collection; [out:json] is text and is not stored")
+        if offset < 0 or not 1 <= max_chars <= OVERPASS_MAX_PAGE_CHARS:
+            raise ValueError(f"offset must be >= 0 and max_chars 1 to {OVERPASS_MAX_PAGE_CHARS}")
+        if (offset or geometry) and self._overpass_last is not None and self._overpass_last[0] == query:
+            return _overpass_page(
+                self._overpass_last[1], offset, max_chars, geometry=geometry, stored=True
+            )
         require_json_output(query)
         payload = await invoke_client(self._client, "overpass", query)
         if not isinstance(payload, dict):
             raise ValueError("overpass response was not a JSON object")
-        elements = payload.get("elements") or []
-        if not isinstance(elements, list):
+        if not isinstance(payload.get("elements") or [], list):
             raise ValueError("overpass response elements was not a list")
-        counts: list[dict[str, int]] = []
-        real: list[dict[str, Any]] = []
-        for el in elements:
-            if not isinstance(el, dict):
-                continue
-            if el.get("type") == "count":  # `out count;` replaces the set with one totals element
-                parsed = _overpass_counts(el.get("tags"))
-                if parsed is not None:
-                    counts.append(parsed)
-                continue
-            real.append(el)
-        items: list[dict[str, Any]] = []
-        for el in real[:SUMMARY_ITEM_CAP]:
-            tags = el.get("tags") if isinstance(el.get("tags"), dict) else {}
-            name = tags.get("name")
-            item: dict[str, Any] = {
-                "id": f"{el.get('type')}/{el.get('id')}",
-                "name": name,
-                "tags": _slim_tags(tags, name=name, drop_hours=False),
-            }
-            point = _overpass_lon_lat(el)
-            if point is not None:
-                item["lon"], item["lat"] = point
-            items.append(item)
-        # A lone `out count` has no elements: count is tags.total. Several count
-        # statements and no elements: count is the last statement's total.
-        if not real and counts:
-            count = counts[-1]["total"]
-        else:
-            count = len(real)
-        out: dict[str, Any] = {"count": count, "items": items}
-        if len(real) > len(items):
-            out["items_truncated"] = True
-        if len(counts) == 1:
-            out["counts"] = counts[0]
-        elif counts:
-            out["counts"] = counts
-        if payload.get("remark"):
-            out["remark"] = payload["remark"]
-        out.update(_forward_response_headers(payload))
-        return out
+        kept = _retain_overpass_body(payload)
+        self._overpass_last = (query, kept)
+        return _overpass_page(kept, offset, max_chars, geometry=geometry)
 
     def _summarize_query(self, collection_id: str, payload: Any) -> dict[str, Any]:
         feats = _feature_seq(payload)
@@ -1148,25 +1379,7 @@ class GeoAgentSession:
         self, pairs: list[dict[str, Any]], save_as: str | None = None
     ) -> dict[str, Any]:
         cid = self._put({"type": "PairList", "pairs": pairs}, save_as=save_as)
-        items = []
-        for pair in pairs:
-            feat = pair["feature"]
-            near = pair["nearest"]
-            item = _place_item(feat, distance_m=pair["distance_m"])
-            item.update(
-                {
-                    "nearest_id": near.get("id"),
-                    "nearest_name": feature_name(near),
-                    # No nearest_openNow is emitted, so keep opening_hours here.
-                    "nearest_tags": _slim_tags(
-                        feature_tags(near), name=feature_name(near), drop_hours=False
-                    ),
-                }
-            )
-            npt = _lon_lat(near)
-            if npt is not None:
-                item["nearest_lon"], item["nearest_lat"] = npt
-            items.append(item)
+        items = [_pair_item(pair) for pair in pairs]
         return _summary_items(cid, len(items), items[:SUMMARY_ITEM_CAP])
 
     def filter_open(
@@ -1259,6 +1472,35 @@ class GeoAgentSession:
                     continue
                 index[_coord_key(*pt)] = feat
         return index
+
+    def read_collection(
+        self,
+        collection_id: str | None = None,
+        offset: int = 0,
+        limit: int = SUMMARY_ITEM_CAP,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """One page of a stored collection as summary items. No HTTP, no credits."""
+        if offset < 0 or not 1 <= limit <= READ_ITEM_CAP:
+            raise ValueError(f"offset must be >= 0 and limit 1 to {READ_ITEM_CAP}")
+        cid = self.resolve_collection_id(collection_id)
+        payload = self.get(cid)
+        if isinstance(payload, dict) and payload.get("type") == "PairList":
+            rows, build = payload.get("pairs") or [], _pair_item
+        else:
+            rows, build = self.export_geojson(cid)["features"], _place_item
+        items = [build(row) for row in rows[offset : offset + limit]]
+        if tags is not None:
+            keep = set(tags)
+            for item in items:
+                for key in ("tags", "nearest_tags"):
+                    value = item.get(key)
+                    if isinstance(value, dict):
+                        item[key] = {k: v for k, v in value.items() if k in keep}
+        out: dict[str, Any] = {"collection_id": cid, "count": len(rows), "items": items}
+        if offset + len(items) < len(rows):
+            out["next_offset"] = offset + len(items)
+        return out
 
     def export_geojson(self, collection_id: str) -> dict[str, Any]:
         payload = self.get(collection_id)

@@ -81,7 +81,9 @@ accept:
     FlatGeobuf, GeoParquet) return a :class:`BinaryQueryResult` and are
     not tiled.
 disable_budget_warning:
-    Skip the credit-budget warning for large requests.
+    Lift the per-request response size limit (HTTP 400
+    ``response_too_large``) and, under ``auto_split_skip_count=False``,
+    the count unit cap.
 bbox_tiles, auto_split, auto_split_skip_count, timeout:
     See above.
 osm_ids, within, way_shape, shape, zoom, min_length_m, max_length_m,
@@ -245,6 +247,8 @@ async def execute_query(
         geometry=geometry,
         server_timeout=server_timeout,
     )
+    if disable_budget_warning:
+        params["disable_budget_warning"] = True
     if not is_geojson_accept(accept):
         if auto_split:
             raise ValueError("auto_split only works with GeoJSON")
