@@ -111,17 +111,10 @@ Choose a tool:
   are the first page; common_values_total and used_with_total are the full
   counts. A used_with row with no value is a key. Free and updated weekly; it
   does not spend credits. A count inside a named place stays features_count.
-- Heatmap, density map, or where features concentrate: features_density, then preview_map
-  (not features_query). Named country or region: geocode for bbox, then features_density with
-  tags=["amenity"] for an amenity heatmap (prefer tags=["amenity"] over a value list;
-  not amenity=*). Building
-  footprints: tags=["building"], type=way, way_shape=polygon. Occupied degree-grid
-  bins; preview_map on the collection_id draws the heatmap (do not dump GeoJSON).
-  The window must span under 80 degrees and fit the plan's area cap (free 100 deg²,
-  starter 200, pro 400, business 1000, enterprise unlimited; all of Europe needs
-  enterprise). cell_deg defaults to 0.1. A positive tags filter is required (tags=["place"] or tags=["a|b"]). If the unit
-  cap 400s, pass disable_budget_warning=true. Empty space is cold because those
-  cells were not returned.
+- Heatmap, density map, or where features concentrate: features_density (not
+  features_query); for a named country or region, geocode for the bbox first. Building
+  footprints: tags=["building"], type=way, way_shape=polygon. preview_map on the
+  collection_id draws the heatmap (do not dump GeoJSON).
 - Size / area / length of a park, lake, country, or other polygon: geocode for
   a small bbox (or a tight window on the place), then features_query that feature
   (type=way way_shape=polygon for parks/buildings; type=relation for
@@ -165,23 +158,6 @@ Choose a tool:
   routes_path ({lon, lat} from the user or a prior search). Tour or loop:
   search, then routes_optimized_path (start=one of those items, loop true).
 - Map: one preview_map with all ids.
-
-Scale (features_query and places_search): Known-small windows go direct. City or county
-bbox: places_search with auto_split, or features_query with auto_split (bbox-only, at
-most 16 tiles). Do not pass auto_split with lat/lng/radius. Do not retry a
-bbox-area or result_too_large 400; pass auto_split or shrink. A count window
-that 400s on bbox area is not split. If there are too many bbox tiles or the
-area is too large: smaller named place, or ask. Still too dense: ask; if they do not answer,
-tighter tags and a smaller place. Do not bisect leftover rectangles.
-auto_split_skip_count (default true, with auto_split) never counts: tiles are fetched
-directly and a result_too_large tile is halved. Good for small to medium places
-or tags without an index, where a count is slow. Pass auto_split_skip_count=false (count
-first) in dense areas such as Manhattan, Chicago, London, Berlin or Beijing:
-each failed fetch is billed as a full tile (max_limit / 100 credits). within,
-radius, and osm_ids cannot split. features_count: report total, not a GeoJSON page. A
-bbox-area 400 is not retried with disable_budget_warning; shrink the window.
-If the unit cap 400s on features_count or features_density, pass disable_budget_warning=true.
-Do not group_by name, ref, or addr:housenumber.
 
 Tools named query, count and density are deprecated aliases of features_query,
 features_count and features_density. Always call the features_* name.

@@ -19,10 +19,18 @@ from pathlib import Path
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 _PAGES = ("browser.html", "app.html")
+_SRC_DIST = "src/osmfeatures/mcp/preview/dist"
+# Where each target packs the pages.
+_DEST_DIST = {
+    "sdist": _SRC_DIST,
+    "wheel": "osmfeatures/mcp/preview/dist",
+}
 
 
 class CustomBuildHook(BuildHookInterface):
-    def initialize(self, version: str, _build_data: dict) -> None:
+    def initialize(self, version: str, build_data: dict) -> None:
+        # Editable installs read the pages from the source tree (run
+        # ``make preview``); a fresh clone without them must still install.
         if version == "editable":
             return
         preview = Path(self.root) / "src" / "osmfeatures" / "mcp" / "preview"
@@ -43,3 +51,7 @@ class CustomBuildHook(BuildHookInterface):
         missing = [path.name for path in html if not path.is_file()]
         if missing:
             raise RuntimeError("preview build did not produce " + ", ".join(missing))
+        dest = _DEST_DIST.get(self.target_name)
+        if dest is not None:
+            for path in html:
+                build_data["force_include"][str(path)] = f"{dest}/{path.name}"

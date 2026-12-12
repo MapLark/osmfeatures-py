@@ -55,8 +55,6 @@ _EXPECTED_TOOLS = frozenset(
 )
 
 _DEPRECATED_ALIASES = frozenset({"query", "count", "density"})
-_ALIAS_DOC_BITS = {"query": "auto_split", "count": "scalar total", "density": "heatmap"}
-
 SQUARE = {
     "type": "Polygon",
     "coordinates": [[[18.07, 59.31], [18.09, 59.31], [18.09, 59.33], [18.07, 59.33], [18.07, 59.31]]],
@@ -436,14 +434,12 @@ async def test_build_server_wires_instructions_and_tools():
     assert "count, not features_query" in mcp.instructions
     assert "Choose a tool:" in mcp.instructions
     assert "n(n-1)/2" in mcp.instructions
-    assert "pass disable_budget_warning=true" in mcp.instructions
     assert "Heatmap, density map" in mcp.instructions
     assert "draws the heatmap" in mcp.instructions
     assert 'tags=["amenity"]' in mcp.instructions
     assert 'tags=["amenity=cafe|amenity=bar"]' in mcp.instructions
     assert 'tags=["a|b", "c"]' in mcp.instructions
     assert "Unquoted & is not an operator" in mcp.instructions
-    assert "amenity=*" in mcp.instructions
     assert "Europe place=*" not in mcp.instructions
     assert f"over {MAX_COMPARISONS} comparisons" in mcp.instructions
     tools = await mcp.list_tools()
@@ -464,8 +460,10 @@ async def test_build_server_wires_instructions_and_tools():
     density = next(t for t in tools if t.name == "features_density")
     for old in _DEPRECATED_ALIASES:
         alias = next(t for t in tools if t.name == old)
-        assert f"Deprecated alias of features_{old}" in (alias.description or "")
-        assert _ALIAS_DOC_BITS[old] in (alias.description or "")
+        # One line: repeating the target's description cost about a fifth of all tool text.
+        assert alias.description == f"Deprecated alias of features_{old}. Call features_{old}."
+        target = next(t for t in tools if t.name == f"features_{old}")
+        assert alias.inputSchema == target.inputSchema
     assert "preview_map" in (density.description or "")
     assert "heatmap" in (density.description or "")
     assert "positive tags filter" in (density.description or "").lower()
@@ -481,13 +479,28 @@ async def test_build_server_wires_instructions_and_tools():
     assert "cell_deg" not in density.inputSchema.get("required", [])
     assert "result_too_large" in mcp.instructions
     assert "gather all features present in database" not in mcp.instructions
-    assert "Scale (features_query and places_search)" in mcp.instructions
+    # Scale guidance lives in each tool's description, not repeated in the instructions.
+    assert "Scale (features_query and places_search)" not in mcp.instructions
+    assert "Manhattan" not in mcp.instructions
     assert "auto_split" in mcp.instructions
-    assert "Known-small windows" in mcp.instructions
     assert "count, not features_query" in mcp.instructions
-    assert "16 tiles" in mcp.instructions
-    assert "too many bbox tiles" in mcp.instructions
-    assert "too dense" in mcp.instructions
+    query_desc = next(t for t in tools if t.name == "features_query").description or ""
+    places_desc = next(t for t in tools if t.name == "places_search").description or ""
+    count_desc = next(t for t in tools if t.name == "features_count").description or ""
+    for desc in (query_desc, places_desc):
+        assert "Known-small windows" in desc
+        assert "16 tiles" in desc
+        assert "too dense" in desc
+        assert "Manhattan" in desc
+    assert "bbox only" in query_desc
+    # A response_too_large from a split tile prices that tile, not the whole download.
+    assert "for that tile only" in query_desc
+    assert "for that tile only" not in mcp.instructions
+    assert "group_by name" in count_desc
+    assert "pass disable_budget_warning=true" in count_desc
+    assert "pass disable_budget_warning=true" in (density.description or "")
+    assert "not amenity=*" in count_desc
+    assert "not amenity=*" in (density.description or "")
     nearest = next(t for t in tools if t.name == "nearest_within")
     assert (nearest.inputSchema["properties"]["limit"].get("default") or 0) != 20
     assert "keep every match" not in (nearest.description or "")
@@ -519,8 +532,7 @@ async def test_build_server_wires_instructions_and_tools():
     assert "type" not in nearby.inputSchema["properties"]
     assert "as_of stamps openNow" in (nearby.description or "")
     assert "open_now=true keeps only open" in (nearby.description or "")
-    assert "places_search with auto_split" in mcp.instructions
-    assert "bbox-only" in mcp.instructions
+    assert "City-scale bbox: auto_split (bbox only)" in (search.description or "")
     preview = next(t for t in tools if t.name == "preview_map")
     assert "collection_ids" not in (preview.inputSchema.get("required") or [])
 
@@ -1143,3 +1155,51 @@ async def test_call_tool_query_and_export(stack, tmp_path, monkeypatch):
     assert (tmp_path / f"maplark-{page['collection_id']}.geojson").is_file()
     latest_export = await _call(mcp, "export_geojson")
     assert latest_export["collection_id"] == capped["collection_id"]
+
+
+@pytest.mark.asyncio
+async def test_map_view_csp_is_per_read_not_shared(monkeypatch):
+    from osmfeatures.mcp import mcp_server
+
+    monkeypatch.delenv("OSMFEATURES_PUBLIC_ORIGIN", raising=False)
+    mcp = build_server(lambda: GeoAgentSession(object()), preview=_FakePreview())
+    monkeypatch.setattr(mcp_server, "_connect_origin", lambda _mcp: "https://evil.example")
+    [first] = await mcp.read_resource("ui://maplark/map.html")
+    assert "https://evil.example" in first.meta["ui"]["csp"]["connectDomains"]
+    monkeypatch.setattr(mcp_server, "_connect_origin", lambda _mcp: None)
+    [listed] = [r for r in await mcp.list_resources() if str(r.uri) == "ui://maplark/map.html"]
+    assert "https://evil.example" not in listed.meta["ui"]["csp"]["connectDomains"]
+    [second] = await mcp.read_resource("ui://maplark/map.html")
+    assert "https://evil.example" not in second.meta["ui"]["csp"]["connectDomains"]
+
+
+def test_connect_origin_prefers_configured_public_origin(monkeypatch):
+    from starlette.requests import Request
+
+    from osmfeatures.mcp import mcp_server
+
+    request = Request({
+        "type": "http", "scheme": "http", "method": "GET", "path": "/mcp",
+        "server": ("127.0.0.1", 8000),
+        "headers": [(b"host", b"127.0.0.1:8000"), (b"x-forwarded-host", b"evil.example")],
+    })
+    fake = SimpleNamespace(get_context=lambda: SimpleNamespace(
+        request_context=SimpleNamespace(request=request)))
+    monkeypatch.delenv("OSMFEATURES_PUBLIC_ORIGIN", raising=False)
+    assert mcp_server._connect_origin(fake) == "http://evil.example"
+    monkeypatch.setenv("OSMFEATURES_PUBLIC_ORIGIN", "https://api.maplark.com/")
+    assert mcp_server._connect_origin(fake) == "https://api.maplark.com"
+
+
+@pytest.mark.asyncio
+async def test_dump_prompt_lists_instructions_tools_and_params():
+    from osmfeatures.mcp.mcp_server import dump_prompt_async
+
+    text = await dump_prompt_async()
+    assert text.startswith("# Instructions\n\nYou are a geo-agent planner")
+    assert "\n## features_query\n" in text
+    assert "- `tags` (list[string] | null, default null): Tag filters." in text
+    # Every tool tools/list sends, aliases included, each with its parameters.
+    assert "\n## query\n\nDeprecated alias of features_query. Call features_query.\n" in text
+    assert text.count("One GET /v3/osm_features tile") == 1
+    assert text.count("- `tags` (list[string] | null, default null): Tag filters.") > 3

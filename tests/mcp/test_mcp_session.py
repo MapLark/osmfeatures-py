@@ -1547,6 +1547,28 @@ def test_store_feature_cap(monkeypatch):
     assert list(session._store) == ["big"]
 
 
+def test_store_big_collection_keeps_small_join_inputs(monkeypatch):
+    from osmfeatures.mcp import _mcp_session
+
+    monkeypatch.setattr(_mcp_session, "_STORE_MAX_FEATURES", 100)
+    session = _mcp_session.GeoAgentSession(client=None)
+
+    def fc(n):
+        return {"type": "FeatureCollection", "features": [{}] * n}
+
+    cafes = session._put(fc(4))
+    roads = session._put(fc(80))
+    bars = session._put(fc(3))
+    # Over the cap: the largest older collection goes, not the oldest.
+    rivers = session._put(fc(30))
+    assert list(session._store) == [cafes, bars, rivers]
+    # A collection over the cap alone keeps older ones within the reserve (10).
+    huge = session._put(fc(500))
+    assert list(session._store) == [cafes, bars, huge]
+    session.get(cafes)
+    assert roads not in session._store
+
+
 def test_read_collection_pages():
     from osmfeatures.mcp._mcp_session import GeoAgentSession
 

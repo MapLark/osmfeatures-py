@@ -15,7 +15,7 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from typing import Annotated, Any
 
@@ -40,7 +40,6 @@ from ._preview import (
     APP_GEOJSON_META,
     APP_MAX_GEOJSON_CHARS,
     APP_MIME_TYPE,
-    APP_RESOURCE_META,
     APP_URI,
     PreviewServer,
     app_resource_meta,
@@ -134,7 +133,14 @@ def _renders_apps(ctx: Context) -> bool:
 
 
 def _connect_origin(mcp: FastMCP) -> str | None:
-    """Public origin of the HTTP request serving the map resource, when there is one."""
+    """Origin the map view fetches ``preview_url`` from, for this request.
+
+    ``OSMFEATURES_PUBLIC_ORIGIN`` when set, so Host and X-Forwarded-* are not
+    trusted; else the request's public origin, which is what ``preview_url`` uses.
+    """
+    env = _env_public_origin()
+    if env is not None:
+        return env
     try:
         request = mcp.get_context().request_context.request
     except (AttributeError, LookupError, ValueError):
@@ -152,6 +158,23 @@ def _env_public_origin() -> str | None:
     if origin.startswith("http://") or origin.startswith("https://"):
         return origin
     return None
+
+
+class MapLarkMCP(FastMCP):
+    """FastMCP that builds the in-chat map's CSP for each read.
+
+    The registered resource keeps the static meta that ``resources/list``
+    shows. Writing a request's origin onto it would show one client's
+    origin to every other client.
+    """
+
+    async def read_resource(self, uri: Any) -> Any:
+        contents = await super().read_resource(uri)
+        if str(uri) != APP_URI:
+            return contents
+        origin = _connect_origin(self)
+        meta = app_resource_meta([origin] if origin else None)
+        return [replace(item, meta=meta) for item in contents]
 
 
 class _SessionView:
@@ -173,7 +196,7 @@ def build_server(
     *,
     mcp: FastMCP | None = None,
 ) -> FastMCP:
-    mcp = mcp or FastMCP("maplark", instructions=INSTRUCTIONS)
+    mcp = mcp or MapLarkMCP("maplark", instructions=INSTRUCTIONS)
     get_preview = _preview_getter(get_session, preview)
 
     @mcp.tool()
@@ -334,13 +357,19 @@ def build_server(
     ) -> dict[str, Any]:
         """
         One GET /v3/osm_features tile (omit limit for the key's max_limit, no cursor). Pass limit to cap the tile. 
-        Known-small windows go direct. City-scale bbox: auto_split. State/country: features_count,
-        not features_query (auto_split max 16 tiles). A bbox area / result_too_large 400 is not retried; pass auto_split or shrink.
+        Known-small windows go direct. City-scale bbox: auto_split (bbox only; not location, radius or within).
+        State/country: features_count, not features_query (auto_split max 16 tiles; too many tiles → smaller named
+        place or ask; still too dense → ask, else add tags). A bbox area / result_too_large 400 is not retried; pass
+        auto_split or shrink.
         auto_split_skip_count (default true, with auto_split) never counts and fetches tiles directly, halving on result_too_large:
         faster for sparse or rare-tag bboxes, but each failed fetch is billed as a full tile, so pass auto_split_skip_count=false
         (count first) in dense areas (Manhattan, Chicago, London, Berlin, Beijing).
-        A response_too_large 400 (body over the size limit): pass clip_geometry=true when long roads, rivers or
-        boundaries cross a small window (auto_split also halves on it); disable_budget_warning=true downloads it anyway.
+        A response_too_large 400 (body over the size limit) is a question, not a failure; auto_split does not
+        retry it. Retry from what the user asked: clip_geometry=true when they want only the part inside the
+        window ("rivers in this park"; geometry is cut, length_m and area_m2 stay whole), disable_budget_warning=true
+        when they want whole features ("map the whole train line"; billed for the full size), or narrow tags or bbox.
+        If the intent is unclear, ask the user, quoting the size and credits from the error. When the error names a
+        tile of the split bbox, those numbers are for that tile only: tell the user the whole download is larger.
         location is numeric lat,lng, not a place name. within is way/<id> or relation/<id>. 
         Non-points include centroids for local joins. Stores the result (preview_map, joins).
         Prefer this over overpass_query for tag + bbox/radius/within searches; use overpass_query only for what tags cannot express.
@@ -408,7 +437,7 @@ def build_server(
         limit: int | None = None,
         disable_budget_warning: bool = False,
     ) -> dict[str, Any]:
-        """Count features. Omit group_by for a scalar total; set it for a histogram. Report total. Not a GeoJSON page. location is numeric lat,lng. tags AND together; '|' inside one string is OR; a leading '!' excludes. For every amenity use tags amenity, not amenity=*."""
+        """Count features. Omit group_by for a scalar total; set it for a histogram. Report total. Not a GeoJSON page. location is numeric lat,lng. tags AND together; '|' inside one string is OR; a leading '!' excludes. For every amenity use tags amenity, not amenity=*. Do not group_by name, ref or addr:housenumber. A bbox-area 400 is not split or lifted by disable_budget_warning: shrink the window. If the unit cap 400s, pass disable_budget_warning=true."""
         return await get_session().count(
             group_by=group_by,
             bbox=bbox,
@@ -473,7 +502,7 @@ def build_server(
         disable_budget_warning: bool = False,
         save_as: str | None = None,
     ) -> dict[str, Any]:
-        """Where features are dense. Occupied degree-grid bins. A positive tags filter is required (tags=['place'] or tags=['a|b']). Amenity heatmap: tags=['amenity'], not amenity=*. The window must span under 80 degrees and fit the plan's area cap (free 100 deg², starter 200, pro 400, business 1000, enterprise unlimited); pass disable_budget_warning=true if the unit cap 400s. Then preview_map the collection_id; the preview draws a heatmap. Summary is lon/lat/count scalars, not coordinates."""
+        """Where features are dense. Occupied degree-grid bins. A positive tags filter is required (tags=['place'] or tags=['a|b']). Amenity heatmap: tags=['amenity'], not amenity=* or a value list. The window must span under 80 degrees and fit the plan's area cap (free 100 deg², starter 200, pro 400, business 1000, enterprise unlimited; all of Europe needs enterprise); pass disable_budget_warning=true if the unit cap 400s. Then preview_map the collection_id; the preview draws a heatmap. Empty space is cold because those cells were not returned. Summary is lon/lat/count scalars, not coordinates."""
         return await get_session().density(
             cell_deg=cell_deg,
             bbox=bbox,
@@ -489,17 +518,17 @@ def build_server(
         )
 
     # Deprecated names, kept so existing clients keep working. Same function, same schema.
+    # The description is one line: the model reads the full one on the features_* tool.
     # ponytail: drop these once clients have moved to the features_* names.
     for old, new in (
         ("query", features_query),
         ("count", features_count),
         ("density", features_density),
     ):
-        doc = (new.__doc__ or "").strip()
         mcp.add_tool(
             new,
             name=old,
-            description=f"Deprecated alias of {new.__name__}. Call {new.__name__}. {doc}",
+            description=f"Deprecated alias of {new.__name__}. Call {new.__name__}.",
         )
 
     @mcp.tool()
@@ -555,16 +584,15 @@ def build_server(
         """Keep stored point features that fall inside a stored polygon (isochrone)."""
         return get_session().points_in_polygon(points_id, polygon_id, save_as=save_as)
 
-    @mcp.resource(APP_URI, mime_type=APP_MIME_TYPE, meta=APP_RESOURCE_META)
+    env_origin = _env_public_origin()
+    # Static meta: MapLarkMCP.read_resource adds the request's origin per read.
+    @mcp.resource(
+        APP_URI,
+        mime_type=APP_MIME_TYPE,
+        meta=app_resource_meta([env_origin] if env_origin else None),
+    )
     def map_view() -> str:
         """In-chat map for preview_map."""
-        # Read after this returns uses resource.meta, same task, so the origin
-        # for this request is the one the host applies.
-        for resource in mcp._resource_manager.list_resources():
-            if str(resource.uri) == APP_URI:
-                extra = [item for item in (_connect_origin(mcp), _env_public_origin()) if item]
-                resource.meta = app_resource_meta(extra)
-                break
         return preview_html("map", app=True)
 
     @mcp.tool(meta={"ui": {"resourceUri": APP_URI}})
@@ -643,6 +671,46 @@ def build_server(
         return get_session().export_geojson_file(cid)
 
     return mcp
+
+
+def _schema_type(schema: dict[str, Any]) -> str:
+    if "anyOf" in schema:
+        return " | ".join(_schema_type(s) for s in schema["anyOf"])
+    kind = schema.get("type", "any")
+    if kind == "array" and isinstance(schema.get("items"), dict):
+        return f"list[{_schema_type(schema['items'])}]"
+    return str(kind)
+
+
+async def dump_prompt_async() -> str:
+    """Everything the model reads from this server, as Markdown: the instructions,
+    then every tool ``tools/list`` sends (deprecated aliases included) with its
+    description and parameters. Only blank space around each text is trimmed."""
+    mcp = build_server(lambda: GeoAgentSession(object()), preview=lambda: None)
+    lines = ["# Instructions", "", (mcp.instructions or "").strip(), "", "# Tools", ""]
+    for tool in await mcp.list_tools():
+        lines += [f"## {tool.name}", "", (tool.description or "").strip(), ""]
+        props = (tool.inputSchema or {}).get("properties", {})
+        required = set((tool.inputSchema or {}).get("required", []))
+        for name, schema in props.items():
+            bits = [_schema_type(schema)]
+            if name in required:
+                bits.append("required")
+            elif "default" in schema:
+                bits.append(f"default {json.dumps(schema['default'])}")
+            line = f"- `{name}` ({', '.join(bits)})"
+            if schema.get("description"):
+                line += f": {schema['description']}"
+            lines.append(line)
+        if props:
+            lines.append("")
+    return "\n".join(lines)
+
+
+def dump_prompt() -> str:
+    import anyio
+
+    return anyio.run(dump_prompt_async)
 
 
 def run_stdio(*, api_key: str, base_url: str | None = None) -> None:
@@ -784,7 +852,8 @@ class HttpPreview:
         request = self._store._mcp_http_request()
         if request is None:
             raise RuntimeError("MCP HTTP session is not bound")
-        return f"{public_origin(request)}{_PREVIEW_PREFIX}{bound.session_id}/{rest}"
+        origin = _env_public_origin() or public_origin(request)
+        return f"{origin}{_PREVIEW_PREFIX}{bound.session_id}/{rest}"
 
 
 class HttpSessionStore:
@@ -1044,7 +1113,7 @@ def build_http_app(
         "transport_security": transport_security
         or TransportSecuritySettings(enable_dns_rebinding_protection=False),
     }
-    mcp = FastMCP("maplark", instructions=INSTRUCTIONS, **mcp_kwargs)
+    mcp = MapLarkMCP("maplark", instructions=INSTRUCTIONS, **mcp_kwargs)
     store._mcp = mcp
     build_server(store.current_session, store.current_preview, mcp=mcp)
     _register_http_preview_routes(mcp, store)

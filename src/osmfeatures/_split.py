@@ -4,7 +4,11 @@
 (``auto_split_skip_count=True``) each tile is fetched directly: a
 ``result_too_large`` 400 bisects the tile, and a hours-parse 400 jumps to a
 power-of-2 grid sized from the tier cap. A ``response_too_large`` 400 (body
-over the size limit) bisects in both modes, since count cannot see bytes.
+over the size limit) is not split: it asks the caller whether to download that
+much, and splitting would fetch the same bytes, or more when long features
+cross every tile, without that answer. It is raised with the tile's place in
+the walk added (see :func:`response_too_large_in_walk`), since its size and
+credits are for that tile only.
 
 With ``auto_split_skip_count=False`` each tile is counted before fetching.
 Count skips empty tiles and jumps to a power-of-2 grid when the match set
@@ -195,6 +199,27 @@ def is_response_too_large(exc: BaseException) -> bool:
     )
 
 
+def response_too_large_in_walk(
+    exc: OSMFeaturesAPIError, *, tile: int, tiles: int, fetched: int
+) -> OSMFeaturesAPIError:
+    """*exc* with the failing tile's place in a multi-tile walk added.
+
+    The API sees one tile, so the size and credits in its message are for that
+    tile only. Tiles fetched before it were billed and are not returned.
+    """
+    note = (
+        f"This was tile {tile} of {tiles} in the split bbox: the size and credits "
+        "above are for this tile only, and the whole query is larger."
+    )
+    if fetched:
+        earlier = "tile was" if fetched == 1 else "tiles were"
+        note += (
+            f" {fetched} earlier {earlier} fetched and billed but not returned;"
+            " a retry fetches and bills them again."
+        )
+    return OSMFeaturesAPIError(f"{exc} {note}", exc.status_code)
+
+
 def is_hours_parse_limit(exc: BaseException) -> bool:
     return (
         isinstance(exc, OSMFeaturesAPIError)
@@ -222,7 +247,6 @@ def is_split_error(exc: BaseException) -> bool:
     """True when a 400 can be recovered by splitting the bbox."""
     return (
         is_result_too_large(exc)
-        or is_response_too_large(exc)
         or is_hours_parse_limit(exc)
         or parse_bbox_area_limit(exc) is not None
     )
@@ -350,6 +374,7 @@ async def iter_split_tiles(
         )
     last_total: int | None = None
     started = False
+    fetched = 0
 
     def _deadline() -> None:
         if deadline is not None and time.monotonic() >= deadline:
@@ -420,9 +445,6 @@ async def iter_split_tiles(
         if is_hours_parse_limit(exc):
             _jump_density(tile, depth, max(last_total or 0, tile_cap) + 1)
             return True
-        if is_response_too_large(exc):
-            _bisect(tile, depth)
-            return True
         if is_result_too_large(exc):
             if auto_split_skip_count:
                 _bisect(tile, depth)
@@ -457,8 +479,14 @@ async def iter_split_tiles(
                 _jump_density(tile, depth, total)
                 continue
         try:
-            yield await fetch_tile(tile)
+            page = await fetch_tile(tile)
         except OSMFeaturesAPIError as exc:
             if auto_split and _on_split_error(tile, depth, exc):
                 continue
+            if is_response_too_large(exc) and (fetched or tiles):
+                raise response_too_large_in_walk(
+                    exc, tile=fetched + 1, tiles=fetched + 1 + len(tiles), fetched=fetched,
+                ) from exc
             raise
+        fetched += 1
+        yield page

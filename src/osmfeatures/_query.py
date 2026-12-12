@@ -62,7 +62,13 @@ bbox_tiles:
     Split ``bbox`` into this many tiles (power of 2) and merge the results.
 auto_split:
     Split a ``bbox`` that is too large for your tier into tiles that fit
-    the area cap, then merge. Requires ``bbox``. Default False.
+    the area cap, then merge. Requires ``bbox``. Default False. A
+    ``response_too_large`` 400 is not split: it is raised for the caller to
+    choose ``clip_geometry=True`` (only the part inside the bbox),
+    ``disable_budget_warning=True`` (full geometry) or a narrower query.
+    When the bbox was split, the message names the tile: its size and
+    credits are for that tile, and earlier tiles were billed but are not
+    returned.
 auto_split_skip_count:
     With ``auto_split``, fetch each tile directly and halve any tile that
     is too large (default True). Set False in dense cities, where each tile

@@ -424,16 +424,22 @@ def density_cmd(
 @click.option("--http", is_flag=True, help="Serve Streamable HTTP instead of stdio")
 @click.option("--host", default="127.0.0.1", show_default=True, help="HTTP bind host")
 @click.option("--port", default=8081, show_default=True, type=int, help="HTTP bind port")
+@click.option(
+    "--dump-prompt",
+    is_flag=True,
+    help="Print the instructions and every tool and parameter description the model sees, then exit",
+)
 def mcp_cmd(
     api_key: str | None,
     base_url: str | None,
     http: bool,
     host: str,
     port: int,
+    dump_prompt: bool,
 ) -> None:
     """Run the MapLark geo-agent MCP server (requires osmfeatures[mcp])."""
     try:
-        from .mcp.mcp_server import run_http, run_stdio
+        from .mcp.mcp_server import dump_prompt as _dump_prompt, run_http, run_stdio
     except ModuleNotFoundError as exc:
         if exc.name != "mcp" and not (exc.name or "").startswith("mcp."):
             raise
@@ -445,6 +451,9 @@ def mcp_cmd(
     except FileNotFoundError as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
+    if dump_prompt:
+        click.echo(_dump_prompt())
+        return
     if http:
         run_http(host=host, port=port, base_url=base_url)
         return

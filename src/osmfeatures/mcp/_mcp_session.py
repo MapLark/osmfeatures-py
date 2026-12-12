@@ -876,13 +876,30 @@ class GeoAgentSession:
         self._last_put = key
         if _non_places_reason(payload) is None:
             self._last_places_put = key
-        total = sum(map(_stored_size, self._store.values()))
-        # Oldest first. The collection just stored stays, however large it is.
-        while len(self._store) > 1 and (
-            len(self._store) > self._max_collections or total > _STORE_MAX_FEATURES
-        ):
-            total -= _stored_size(self._store.popitem(last=False)[1])
+        self._evict(key)
         return key
+
+    def _evict(self, newest: str) -> None:
+        """Trim the store after *newest* was stored; *newest* always stays.
+
+        Over the collection count cap: least recently used first. Over the
+        vertex cap: the largest older collection first, so one big roads or
+        rivers result does not wipe the small POI sets it is about to be
+        joined with. Older collections keep a reserve of a tenth of the cap
+        even when *newest* alone is over it.
+        """
+        # _put moved *newest* to the end, so popping the front never drops it.
+        while len(self._store) > max(self._max_collections, 1):
+            self._store.popitem(last=False)
+        sizes = {key: _stored_size(value) for key, value in self._store.items()}
+        budget = max(_STORE_MAX_FEATURES - sizes.pop(newest), _STORE_MAX_FEATURES // 10)
+        others = sum(sizes.values())
+        # sorted is stable: equal sizes go oldest first.
+        for key in sorted(sizes, key=sizes.__getitem__, reverse=True):
+            if others <= budget:
+                break
+            del self._store[key]
+            others -= sizes[key]
 
     def latest_collection_id(self) -> str:
         if self._last_put is None or self._last_put not in self._store:

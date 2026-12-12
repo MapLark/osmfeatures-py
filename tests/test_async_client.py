@@ -428,30 +428,86 @@ async def test_async_query_auto_split_aborts_when_match_count_exceeds_16_tiles()
     assert transport.requests[1].url.path.endswith("/v2/osm_features/count")
 
 
-async def test_async_query_auto_split_halves_on_response_too_large_and_forwards_override():
-    """A body over the size limit bisects even when counting first (count cannot see bytes), and
-    disable_budget_warning reaches every v3 fetch, as the 400 tells callers to send it."""
+def _too_big(mb: float) -> _ResponseTuple:
+    return (400, {"detail": f"response_too_large: This response is {mb} MB",
+                  "status_code": 400, "subtype": "response_too_large"})
+
+
+@pytest.mark.parametrize("skip_count", [True, False])
+async def test_async_query_auto_split_raises_response_too_large_without_splitting(skip_count):
+    """The size limit asks the caller whether to download that much (clip, disable_budget_warning
+    or narrow). Splitting would fetch the same bytes, or more when a long feature crosses every
+    tile, without that answer, so the 400 reaches the caller as-is."""
+    bbox = "0,0,2,2"
+    responses = [_account_tier(), _too_big(31.0)]
+    if not skip_count:
+        responses.insert(1, _stats_total(1))
+    transport = _MockTransport(responses)
+    client = _make_client(transport)
+    async with client:
+        with pytest.raises(OSMFeaturesAPIError, match="31.0 MB") as excinfo:
+            await client.query_async(
+                bbox=bbox, tags=["waterway=river"], auto_split=True,
+                auto_split_skip_count=skip_count,
+            )
+    assert "tile" not in str(excinfo.value)  # one request: the API's numbers are the whole query
+    assert _bboxes(transport, "/v3/osm_features") == [bbox]
+    assert transport.call_count == len(responses)
+
+
+async def test_async_query_auto_split_raises_response_too_large_on_area_split_tile():
+    """A tile from the area-cap split is not halved either; the walk stops at its 400."""
     bbox = "0,0,2,2"
     halves = split_bbox_tiles(bbox, 2)
-    too_big = (400, {"detail": "response_too_large: This response is 31.0 MB", "status_code": 400,
-                     "subtype": "response_too_large"})
+    tier = (200, make_account_tier(max_bbox_area_tagged=2.0))
+    transport = _MockTransport([tier, features_page([make_test_feature("way/1")]), _too_big(31.0)])
+    client = _make_client(transport)
+    async with client:
+        with pytest.raises(OSMFeaturesAPIError, match="response_too_large") as excinfo:
+            await client.query_async(bbox=bbox, tags=["waterway=river"], auto_split=True)
+    assert _bboxes(transport, "/v3/osm_features") == halves
+    # The API priced one tile; the caller must not quote it as the whole download.
+    message = str(excinfo.value)
+    assert "31.0 MB" in message
+    assert "tile 2 of 2" in message
+    assert "for this tile only" in message
+    assert "1 earlier tile was fetched and billed but not returned" in message
+    assert excinfo.value.status_code == 400
+
+
+async def test_async_query_auto_split_names_first_tile_of_split_on_response_too_large():
+    """Failing on the first of several tiles: no earlier tiles to report, but the size is still per tile."""
+    bbox = "0,0,2,2"
+    tier = (200, make_account_tier(max_bbox_area_tagged=2.0))
+    transport = _MockTransport([tier, _too_big(31.0)])
+    client = _make_client(transport)
+    async with client:
+        with pytest.raises(OSMFeaturesAPIError) as excinfo:
+            await client.query_async(bbox=bbox, tags=["waterway=river"], auto_split=True)
+    message = str(excinfo.value)
+    assert "tile 1 of 2" in message
+    assert "earlier" not in message
+
+
+async def test_async_query_auto_split_forwards_disable_budget_warning_to_every_tile():
+    """The 400 tells callers to send disable_budget_warning; a tiled retry must send it on every fetch."""
+    bbox = "0,0,2,2"
+    halves = split_bbox_tiles(bbox, 2)
+    tier = (200, make_account_tier(max_bbox_area_tagged=2.0))
     transport = _MockTransport([
-        _account_tier(), _stats_total(1), too_big,
-        _stats_total(1), features_page([make_test_feature("way/1")]),
-        _stats_total(1), features_page([make_test_feature("way/2")]),
+        tier,
+        features_page([make_test_feature("way/1")]),
+        features_page([make_test_feature("way/2")]),
     ])
     client = _make_client(transport)
     async with client:
         result = await client.query_async(
-            bbox=bbox, tags=["building"], auto_split=True, auto_split_skip_count=False,
-            disable_budget_warning=True,
+            bbox=bbox, tags=["waterway=river"], auto_split=True, disable_budget_warning=True,
         )
     assert [f.id for f in result.features] == ["way/1", "way/2"]
-    assert _bboxes(transport, "/v3/osm_features") == [bbox, *halves]
-    assert all(
-        r.url.params.get("disable_budget_warning") == "true"
-        for r in transport.requests if r.url.path == "/v3/osm_features"
-    )
+    v3 = [r for r in transport.requests if r.url.path == "/v3/osm_features"]
+    assert [r.url.params.get("bbox") for r in v3] == halves
+    assert all(r.url.params.get("disable_budget_warning") == "true" for r in v3)
 
 
 async def test_async_query_auto_split_uses_paid_tier_max_limit():

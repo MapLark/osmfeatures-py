@@ -329,3 +329,12 @@ def test_count_omits_group_by_for_scalar_total():
         bbox="18.06,59.32,18.09,59.34",
         tags="amenity",
     )
+
+
+def test_mcp_dump_prompt_needs_no_api_key(monkeypatch):
+    pytest.importorskip("mcp")
+    monkeypatch.delenv("MAPLARK_API_KEY", raising=False)
+    result = CliRunner().invoke(cli, ["mcp", "--dump-prompt"])
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("# Instructions")
+    assert "\n## features_query\n" in result.output
